@@ -19,6 +19,8 @@ Record and convert (lab)
   vla convert|conv [--dry-run] [--demo]  validate + label raw episodes -> LeRobotDataset v3.0
   vla viz-demo|vd [EP] [--port 9091]     Rerun viewer of a converted dataset
 Tools
+  vla cam-tune d435|d405 [--roi X,Y,W,H] [--exposure-roi X,Y,W,H] [--write]
+                                         find + lock exposure / gain / white balance under the lab light
   vla gripper <open|close|grasp|move M>  Isaac Sim gripper (publishes /isaac_joint_commands directly: sim only)
   vla test-inputs [--offline]            fixed-seed input sensitivity test (GPU)
   vla test                               unit + end-to-end tests (no GPU)

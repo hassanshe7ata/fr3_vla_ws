@@ -91,9 +91,30 @@ ros2 param list /camera/d405 | grep -i white                # D405 white-balance
 ros2 topic hz /camera/d435/color/image_raw                  # ~30 Hz; same for /camera/d405/color/image_rect_raw
 ros2 topic echo --once /camera/d435/color/camera_info       # HFOV = 2*atan(width / (2*K[0]))
 ```
-Tuning: under the final lab lighting, set exposure (10 or 20 ms), then gain until the brightest relevant surface is
-just below saturation and the peg/hole edges are sharp while the arm moves at teleop speed; set white balance on a grey
-card. Write the values into the YAML files and commit them.
+### Locking the best values: `vla cam-tune`
+With the final lab lighting on, the robot at home, and a grey card (or plain grey/white sheet) in view:
+```bash
+bash scripts/launch/start_realsense.sh d435 &                  # driver up with the current YAML
+vla cam-tune d435 --roi 380,200,90,80 --exposure-roi 120,60,600,380          # dry run: prints the sweep
+vla cam-tune d435 --roi 380,200,90,80 --exposure-roi 120,60,600,380 --write  # locks the result into the YAML
+# same for the wrist camera with the card in front of the gripper: vla cam-tune d405 --roi ... --write
+git add config/realsense && git commit -m "Lock camera settings for <lab, date>"
+```
+`--roi` is the grey card, `--exposure-roi` the task area (peg, hole, gripper path) whose brightness matters; ROIs are
+pixels of the 848x480 image (the PNG snapshot draws both). What the tool does
+(`scripts/tools/tune_cameras.py`, rules in `fr3_vla_core/camera_tuning.py`, tested against a camera model):
+1. auto exposure and auto white balance off;
+2. **white balance first**: sweep 2800–6500 K, keep the value that makes the grey card neutral (R = G = B). It changes
+   the channel gains, so it must be fixed before clipping is judged;
+3. **exposure and gain**: 10 ms, then 20 ms only if needed (both flicker-safe at 50 Hz); gain from low to high.
+   It keeps the shortest exposure and the **lowest gain** that bring the task area to the target brightness
+   (`--target-mean`, default 110/255) with < 0.2 % clipped pixels. If no setting reaches it, it keeps the brightest
+   non-clipping one and says "add light". More light is the real fix: gain amplifies noise along with the signal;
+4. writes a JSON report and a PNG snapshot to `data/camera_tuning/`, and with `--write` updates only the value fields
+   in the YAML (comments are kept).
+Re-run it whenever the lighting, a camera or its mount changes, and record new data only with the committed values.
+Sharpness, contrast, gamma, saturation and hue are not tuned: they stay pinned at the defaults (section 2b).
+
 Hardware: each camera on its own USB 3 port (ideally separate controllers), no passive hubs; for the D405 on the arm,
 a certified USB-C 3.x cable with strain relief and slack at every joint.
 
