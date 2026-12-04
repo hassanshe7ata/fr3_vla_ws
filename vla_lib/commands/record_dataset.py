@@ -1,65 +1,65 @@
 #!/usr/bin/env python3
-"""
-vla record -- Record 30 Hz synchronized FR3 demonstration episodes (.npz).
+"""vla record -- run the lab recorder, or control a running one.
 
-Wraps /root/fr3_vla_ws/scripts/nodes/dataset_recorder_node.py so it can be run
-cleanly from either any host terminal (`vla rec --demo`) or inside `~/start-vla.sh`.
+  vla rec                       start the recorder (session); --demo writes to learning_demo/raw
+  vla rec start "<task>"        begin an episode         vla rec stop      save (success)
+  vla rec fail                  save (failure)           vla rec discard   drop the episode
+  vla rec status                print the recorder status once
 """
 
-import argparse
+import json
 import os
 import sys
+import time
 
-NODES_DIR = "/root/fr3_vla_ws/scripts/nodes"
-if NODES_DIR not in sys.path:
-    sys.path.insert(0, NODES_DIR)
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+sys.path.insert(0, REPO)
+sys.path.insert(0, os.path.join(REPO, "scripts", "nodes"))
 
-import rclpy
-from dataset_recorder_node import DatasetRecorder
+CONTROL = ("start", "stop", "fail", "discard", "status")
+
+
+def control(cmd, arg):
+    import rclpy
+    from rclpy.node import Node
+    from std_msgs.msg import String
+
+    from fr3_vla_core.config import TOPIC_RECORDER_CONTROL, TOPIC_RECORDER_STATUS
+
+    rclpy.init()
+    node = Node("vla_rec_ctl")
+    status = {}
+    node.create_subscription(String, TOPIC_RECORDER_STATUS, lambda m: status.update(json.loads(m.data)), 10)
+    pub = node.create_publisher(String, TOPIC_RECORDER_CONTROL, 10)
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < 3.0 and (pub.get_subscription_count() == 0 or not status):
+        rclpy.spin_once(node, timeout_sec=0.05)
+    if pub.get_subscription_count() == 0:
+        print("vla rec: no recorder running (start one with `vla rec`)", file=sys.stderr)
+        sys.exit(1)
+    if cmd != "status":
+        m = String()
+        m.data = f"{cmd} {arg}".strip()
+        pub.publish(m)
+        t1 = time.monotonic()
+        while time.monotonic() - t1 < 1.0:  # let the status reflect the command
+            rclpy.spin_once(node, timeout_sec=0.05)
+    print(json.dumps(status, indent=2))
+    node.destroy_node()
+    rclpy.shutdown()
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Record 30 Hz synchronized FR3 demonstration episodes (.npz)."
-    )
-    parser.add_argument(
-        "--demo",
-        action="store_true",
-        help="Save to /root/fr3_vla_ws/learning_demo/raw_npz instead of /root/fr3_vla_ws/data",
-    )
-    parser.add_argument(
-        "--out-dir",
-        type=str,
-        default=None,
-        help="Custom output directory (overrides --demo and default /root/fr3_vla_ws/data)",
-    )
-    parser.add_argument(
-        "--fps",
-        type=float,
-        default=30.0,
-        help="Recording frequency in Hz (default: 30.0)",
-    )
-    args, ros_args = parser.parse_known_args()
+    argv = sys.argv[1:]
+    if argv and argv[0] in CONTROL:
+        return control(argv[0], " ".join(argv[1:]))
+    if "--demo" in argv:
+        argv.remove("--demo")
+        if "--out-dir" not in argv:
+            argv += ["--out-dir", os.path.join(REPO, "learning_demo", "raw")]
+    from dataset_recorder_node import main as recorder_main
 
-    if args.out_dir is not None:
-        out_dir = args.out_dir
-    elif args.demo:
-        out_dir = "/root/fr3_vla_ws/learning_demo/raw_npz"
-    else:
-        out_dir = "/root/fr3_vla_ws/data"
-
-    rclpy.init(args=ros_args)
-    recorder = DatasetRecorder(out_dir=out_dir, fps=args.fps)
-
-    try:
-        rclpy.spin(recorder)
-    except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
-        pass
-    finally:
-        recorder.save_episode()
-        recorder.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+    recorder_main(argv)
 
 
 if __name__ == "__main__":

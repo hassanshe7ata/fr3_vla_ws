@@ -222,8 +222,8 @@ class CameraDashboardNode(Node):
         }
         self.joints = {}
         self.vla_status = "Waiting for /vla/metrics..."
-        self.vla_instruction = "pick up the object"
-        self.supervisor_mode = "VLA_ACTIVE"
+        self.vla_instruction = "(none)"
+        self.supervisor_mode = "IDLE"
 
         for qos in (qos_profile_sensor_data, 10):
             self.create_subscription(Image, "/camera/d405/color/image_rect_raw", lambda m: self._on_image("d405", m), qos)

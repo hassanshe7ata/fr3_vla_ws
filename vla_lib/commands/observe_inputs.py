@@ -16,11 +16,18 @@ import time
 from collections import deque
 
 import numpy as np
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
+
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Image, JointState
 from std_msgs.msg import String
+
+from fr3_vla_core.config import ACTIVE_MODES, CAMERA_TOPICS
+from fr3_vla_core.imaging import imgmsg_to_rgb as _decode
+from fr3_vla_core.ros_io import LATCHED_QOS, JointStateCache, wall_now
 
 
 FR3_JOINT_NAMES = [
@@ -34,20 +41,13 @@ FR3_JOINT_NAMES = [
     "fr3_finger_joint1",
 ]
 
-DEFAULT_INSTRUCTION = "pick up the object"
-DEFAULT_MODE = "VLA_ACTIVE"
+DEFAULT_INSTRUCTION = "(none: vla instruct \"...\")"
+DEFAULT_MODE = "IDLE"
 MAX_IMAGE_AGE_SEC = 0.2
 
 
 def imgmsg_to_rgb(msg: Image) -> np.ndarray:
-    arr = np.frombuffer(msg.data, dtype=np.uint8).reshape(msg.height, msg.width, -1)
-    if msg.encoding in ("bgr8", "8UC3"):
-        arr = arr[:, :, ::-1]
-    elif msg.encoding == "rgba8":
-        arr = arr[:, :, :3]
-    elif msg.encoding == "bgra8":
-        arr = arr[:, :, :3][:, :, ::-1]
-    return arr.copy()
+    return _decode(msg.height, msg.width, msg.encoding, msg.data, msg.step)
 
 
 class InputsObserver(Node):
@@ -100,18 +100,19 @@ class InputsObserver(Node):
         self.q_source = "-"
 
         # Camera subscriptions (matching local_vla_node.py)
-        for topic in ("/camera/d435/color/image_raw", "/camera/d435/color/image_rect_raw"):
+        for topic in CAMERA_TOPICS["overhead"]:
             self.create_subscription(
                 Image, topic, lambda m, t=topic: self._on_cam("d435", t, m), qos_profile_sensor_data
             )
-        for topic in ("/camera/d405/color/image_raw", "/camera/d405/color/image_rect_raw"):
+        for topic in CAMERA_TOPICS["wrist"]:
             self.create_subscription(
                 Image, topic, lambda m, t=topic: self._on_cam("d405", t, m), qos_profile_sensor_data
             )
 
         # Instruction & Supervisor Mode
-        self.create_subscription(String, "/vla/instruction", self._on_instruction, 10)
-        self.create_subscription(String, "/supervisor/mode", self._on_mode, 10)
+        self.create_subscription(String, "/vla/instruction", self._on_instruction, LATCHED_QOS)
+        self.create_subscription(String, "/supervisor/mode", self._on_mode, LATCHED_QOS)
+        self.joints = JointStateCache()
 
         # Joint States
         self.create_subscription(
@@ -157,6 +158,7 @@ class InputsObserver(Node):
                 self.mode_from_topic = True
 
     def _on_js(self, source: str, msg: JointState):
+        self.joints.update(source, msg, wall_now())
         idx = {n: i for i, n in enumerate(msg.name)}
         q = np.zeros(len(FR3_JOINT_NAMES), dtype=np.float32)
         found = 0
@@ -164,7 +166,7 @@ class InputsObserver(Node):
             if jname in idx:
                 q[out_i] = float(msg.position[idx[jname]])
                 found += 1
-        if found < 7:
+        if not all(n in idx for n in FR3_JOINT_NAMES[:7]):
             return
         with self._lock:
             self.q = q
@@ -232,13 +234,13 @@ class InputsObserver(Node):
             else:
                 q_age_ms = (now - self.q_last_recv) * 1000.0
                 arm_deg = np.degrees(self.q[:7])
-                grip_mm = float(self.q[7]) * 1000.0
+                _, _, grip, _ = self.joints.get()
                 lines.append(f"\n[LIVE   ] Joint States ({self.q_source} | msgs={self.q_count} | age={q_age_ms:.1f} ms)")
                 j_str = "  ".join(f"j{i+1}:{arm_deg[i]:+6.1f}°" for i in range(7))
                 lines.append(f"  Arm     : {j_str}")
-                lines.append(f"  Gripper : {grip_mm:5.1f} mm")
+                lines.append(f"  Gripper : opening {grip if grip is not None else float('nan'):.2f} (0 closed .. 1 open, normalized)")
 
-            ready = all_cams_ok and (self.q is not None) and (self.mode in ("VLA_ACTIVE", "ACTIVE", "RUN"))
+            ready = all_cams_ok and (self.q is not None) and self.instruction_from_topic and (self.mode in ACTIVE_MODES)
             lines.append("\n" + "-" * 78)
             lines.append(f"  VLA Latch Readiness: {'READY' if ready else 'WAITING'}")
             lines.append("=" * 78)

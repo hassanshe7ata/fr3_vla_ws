@@ -24,50 +24,35 @@ die() { echo "vla: $*" >&2; exit 1; }
 
 show_help() {
   cat <<'EOF'
-vla -- FR3 SmolVLA Library CLI
+vla -- FR3 SmolVLA workspace CLI
 
-Commands:
-  vla inputs [--once] [--rate HZ]        Live observer for D435, D405, instruction, joints
-  vla inputs png [DIR]                   One-shot snapshot + save D435 & D405 PNG frames
-  vla chunks [--once]                    Live observer for /vla/action_chunk & /vla/metrics
-  vla instruct "<text>"                  Send language instruction to /vla/instruction
-  vla gripper <open|close|grasp|move M>  Control FR3 gripper (grasp = slow smooth auto-grip)
-  vla record [--demo] [--out-dir DIR]    Record 30 Hz synchronized FR3 episodes (.npz)
-  vla convert [--demo] [--overwrite]     Convert .npz episodes to local LeRobotDataset v3.0
-  vla viz-demo [EP] [--port 9090]        Open learning_demo dataset in Rerun web viewer
-  vla test-inputs [--offline]            Fixed-seed 3-input sensitivity test (D455, D405, instruction)
-  vla run-blend [SRC] [BRIDGE_MODE]      Launch VLA stack with Bridge Cosine Blending (--blend-steps 8)
-  vla run-rtc [SRC] [BRIDGE_MODE]        Launch VLA stack with Native LeRobot RTC Inpainting (--rtc)
-  vla table                              Print formatted commands table
-  vla doc                                Print vla_lib/README.md
-  vla help                               Show this help message
+Run the system
+  vla sim [trajectory|stream]            GPU-free closed loop: fake FR3 + fake cameras + mock policy
+  vla run-blend|rb [PRESET] [MODE] [OPTS] policy + bridge, seam blending  (PRESET: crisp|realsense|sim)
+  vla run-rtc|rr   [PRESET] [MODE] [OPTS] policy + bridge, LeRobot RTC    (MODE: trajectory|stream)
+      OPTS choose each piece: --robot crisp|fake  --cameras realsense|fake|external  --policy smolvla|mock
+      e.g. vla rb --robot crisp --cameras realsense --policy mock   (missing devices are warnings, not errors)
+  vla mode on|off                        supervisor gate: the arm moves ONLY while "on" (VLA_ACTIVE)
+  vla instruct "<text>"                  language instruction (latched)
+Observe
+  vla inputs|in [--once] | in png [DIR]  cameras, joints, instruction, mode, readiness
+  vla chunks [--once] [--debug]          action chunks, latency, bridge decisions
+Record and convert (lab)
+  vla rec [--demo] [--setup real_lab]    start the recorder for a session
+  vla rec start "<task>" | stop | fail | discard | status
+  vla convert|conv [--dry-run] [--demo]  validate + label raw episodes -> LeRobotDataset v3.0
+  vla viz-demo|vd [EP] [--port 9091]     Rerun viewer of a converted dataset
+Tools
+  vla gripper <open|close|grasp|move M>  Isaac Sim gripper
+  vla test-inputs [--offline]            fixed-seed input sensitivity test (GPU)
+  vla test                               unit + end-to-end tests (no GPU)
+  vla doc | vla help
+Env: VLA_MODEL_ID (FR3 checkpoint), VLA_POLICY_ARGS (e.g. "--dtype fp32 --num-steps 5"), VLA_CONTAINER,
+     VLA_HOST=1 (use the host's ROS 2 Jazzy instead of the container)
 EOF
 }
 
-show_table() {
-  cat <<'EOF'
-+----------------------------------+-----------------+----------------------------------------------------+
-| Command                          | Alias           | Description                                        |
-+----------------------------------+-----------------+----------------------------------------------------+
-| vla inputs                       | vla in          | Live observer for D435, D405, instruction, joints  |
-| vla inputs --once                | vla in --once   | One-shot snapshot of all VLA inputs                |
-| vla inputs png [DIR]             | vla in png      | One-shot snapshot + save D435 & D405 PNGs          |
-| vla chunks [--once]              | —               | Live observer for /vla/action_chunk & /vla/metrics |
-| vla instruct "<text>"            | —               | Publish language instruction to /vla/instruction   |
-| vla gripper <open|close|grasp|move> | —            | Open, smooth close, auto-grasp, or move gripper    |
-| vla record [--demo] [--fps HZ]   | vla rec         | Record 30 Hz FR3 episodes (.npz; --demo=learning)  |
-| vla convert [--demo]             | vla conv        | Convert .npz episodes to local LeRobotDataset v3.0 |
-| vla viz-demo [EP]                | vla vd          | Open learning_demo in Rerun (http://localhost:9090)|
-| vla test-inputs [--offline]      | —               | Fixed-seed 3-input sensitivity test                |
-| vla run-blend [SRC] [MODE]       | vla rb          | Run VLA stack with Bridge Cosine Blending (8 steps)|
-| vla run-rtc [SRC] [MODE]         | vla rr          | Run VLA stack with Native LeRobot RTC Inpainting   |
-| vla table                        | —               | Print this command table                           |
-| vla doc                          | —               | Show vla_lib/README.md                             |
-| vla help                         | —               | Show detailed CLI help                             |
-+----------------------------------+-----------------+----------------------------------------------------+
-Docs: /home/moaz-elhawwary/fr3_vla_ws/vla_lib/README.md
-EOF
-}
+show_table() { show_help; }
 
 in_container() {
   [ -f "/.dockerenv" ] && [ -d "/opt/vla_venv" ]
@@ -76,7 +61,7 @@ in_container() {
 run_py() {
   local script_name="$1"
   shift
-  if in_container; then
+  if in_container || [ "${VLA_HOST:-0}" = "1" ]; then
     set +u
     source /opt/ros/jazzy/setup.bash
     set -u
@@ -99,18 +84,25 @@ run_py() {
 }
 
 run_stack() {
-  local rtc_flag="$1"
-  local blend_steps="$2"
-  local src="${3:-crisp}"
-  local bridge_mode="${4:-trajectory}"
-  [[ "$src" == --* ]] || src="--${src}"
+  # run_stack RTC BLEND [preset] [trajectory|stream] [--robot ..] [--cameras ..] [--policy ..]
+  local rtc_flag="$1" blend_steps="$2"
+  shift 2
+  local args=() prev=""
+  for a in "$@"; do
+    case "$prev:$a" in
+      --robot:*|--cameras:*|--policy:*|--bridge:*) args+=("$a") ;;  # option values pass through unchanged
+      *:crisp|*:realsense|*:sim) args+=("--$a") ;;                   # bare preset names: `vla rb realsense`
+      *) args+=("$a") ;;
+    esac
+    prev="$a"
+  done
 
-  if in_container; then
+  if in_container || [ "${VLA_HOST:-0}" = "1" ]; then
     VLA_RTC="$rtc_flag" VLA_BLEND_STEPS="$blend_steps" \
-      exec bash /root/fr3_vla_ws/scripts/launch/run_integrated_system.sh "$src" "$bridge_mode"
+      exec bash "${VLA_LIB_DIR}/../scripts/launch/run_integrated_system.sh" "${args[@]}"
   else
     if ! docker ps --format '{{.Names}}' | grep -qx "$CONTAINER_NAME"; then
-      die "container '${CONTAINER_NAME}' is not running. Start it first with ~/start-vla.sh"
+      die "container '${CONTAINER_NAME}' is not running. Start it first with ./start-vla.sh"
     fi
     local tty_flags=("-i")
     if [ -t 0 ] && [ -t 1 ]; then
@@ -119,8 +111,10 @@ run_stack() {
     exec docker exec "${tty_flags[@]}" \
       -e "VLA_RTC=${rtc_flag}" \
       -e "VLA_BLEND_STEPS=${blend_steps}" \
+      -e "VLA_MODEL_ID=${VLA_MODEL_ID:-}" \
+      -e "VLA_POLICY_ARGS=${VLA_POLICY_ARGS:-}" \
       "$CONTAINER_NAME" \
-      bash /root/fr3_vla_ws/scripts/launch/run_integrated_system.sh "$src" "$bridge_mode"
+      bash /root/fr3_vla_ws/scripts/launch/run_integrated_system.sh "${args[@]}"
   fi
 }
 
@@ -144,6 +138,15 @@ case "$cmd" in
   instruct)
     run_py "send_instruction.py" "$@"
     ;;
+  mode)
+    run_py "set_mode.py" "$@"
+    ;;
+  sim)
+    run_stack 0 8 --sim "$@"
+    ;;
+  test)
+    cd "${VLA_LIB_DIR}/.." && set +u && source /opt/ros/jazzy/setup.bash && set -u && exec python3 -m pytest tests/ -q "$@"
+    ;;
   gripper)
     run_py "control_gripper.py" "$@"
     ;;
@@ -160,10 +163,10 @@ case "$cmd" in
     run_py "test_inputs.py" "$@"
     ;;
   run-blend|rb)
-    run_stack 0 8 "${1:-crisp}" "${2:-trajectory}"
+    run_stack 0 8 "$@"
     ;;
   run-rtc|rr)
-    run_stack 1 0 "${1:-crisp}" "${2:-trajectory}"
+    run_stack 1 0 "$@"
     ;;
   table)
     show_table

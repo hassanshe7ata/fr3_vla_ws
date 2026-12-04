@@ -1,276 +1,261 @@
 #!/usr/bin/env python3
-"""
-VLA <-> CRISP (gp_control/ASU-FR3) Integration Bridge & Correction Node:
-  Connects Moaz's Local SmolVLA Node (/vla/action_chunk) directly to the CRISP FR3
-  Control Stack (joint_trajectory_controller, joint_impedance_controller, and
-  crisp_py_franka_hand_adapter).
+"""VLA -> CRISP bridge: turns /vla/action_chunk into safe, delay-compensated arm and gripper commands.
 
-  1. Subscribes to /vla/action_chunk (std_msgs/Float32MultiArray: 5 header + 400 floats)
-  2. Performs Delay Compensation:
-       dt = t_now - t_obs
-       d  = round(dt * f_exec)
-       valid_chunk = chunk[d:]   # shape (50 - d, 8)
-  3. Clamps 7 arm joints to FR3 physical joint limits (ARM_JOINT_LIMITS).
-  4. Sends the valid 7-DoF arm trajectory + 1-DoF gripper command to CRISP:
-     - --mode trajectory (default): sends FollowJointTrajectory action goals to CRISP's
-       /safety_gate/follow_joint_trajectory AND lookahead JointState to /target_joint.
-       (Direct publishing to /joint_trajectory_controller/joint_trajectory is forbidden
-       because ASU-FR3's safety_gate.py trips on any publisher bypassing the gate.)
-     - --mode target_joint: streams only the lookahead JointState to /target_joint
-       (for CRISP's joint_impedance_controller / torque_feedback_controller via safety_gate).
-     - Gripper (all modes): sends normalized [0.0] (close) or [1.0] (open) to CRISP's
-       /gripper/gripper_position_controller/commands (threshold 0.5 in crisp_py_franka_hand_adapter).
+Per chunk:
+  1. validate (joint names, spacing, finite values); ignore unless /supervisor/mode == VLA_ACTIVE
+  2. delay compensation: drop every row whose time is earlier than now + 1/f_exec
+  3. cosine seam blending with the previously dispatched trajectory, sampled at the same absolute times
+  4. safety limiting FROM THE MEASURED JOINTS (fr3_vla_core.motion.limit_arm_trajectory):
+     reject a lunge (> max_start_deviation), clamp to range - margin, rate-limit to speed_fraction x vmax
+  5. dispatch
+       --mode trajectory : FollowJointTrajectory goal to /safety_gate/follow_joint_trajectory
+                           (the gate re-checks the whole path; every bridge limit is tighter than the gate's)
+       --mode stream     : a 100 Hz timer streams the interpolated trajectory to /target_joint (joint impedance via the gate)
+     gripper: hysteresis on the normalized opening -> /gripper/gripper_position_controller/commands [0|1]
+On supervisor != VLA_ACTIVE: trajectory goals are cancelled (the controller holds) / streaming stops at the measured joints.
+/target_joint is published ONLY in stream mode: the gate trips on a second publisher there, and while the joint
+trajectory controller is active the gate does not forward it anyway. RViz preview: /vla/target_preview.
 """
 
 import argparse
-import time
-import numpy as np
+import json
+import os
+import sys
 
-import rclpy
-from rclpy.action import ActionClient
-from rclpy.node import Node
-from builtin_interfaces.msg import Duration
-from control_msgs.action import FollowJointTrajectory
-from sensor_msgs.msg import JointState
-from std_msgs.msg import Float32MultiArray, Float64MultiArray
-from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
+import numpy as np  # noqa: E402
+import rclpy  # noqa: E402
+from rclpy.action import ActionClient  # noqa: E402
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup  # noqa: E402
+from rclpy.executors import ExternalShutdownException, SingleThreadedExecutor  # noqa: E402
+from rclpy.node import Node  # noqa: E402
+from rclpy.qos import qos_profile_sensor_data  # noqa: E402
+from control_msgs.action import FollowJointTrajectory  # noqa: E402
+from sensor_msgs.msg import JointState  # noqa: E402
+from std_msgs.msg import Float64MultiArray, String  # noqa: E402
+from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint  # noqa: E402
 
-ARM_JOINT_NAMES = [
-    "fr3_joint1",
-    "fr3_joint2",
-    "fr3_joint3",
-    "fr3_joint4",
-    "fr3_joint5",
-    "fr3_joint6",
-    "fr3_joint7",
-]
-
-# FR3 joint position limits [min, max] in radians (from joint_limits.yaml / URDF)
-ARM_JOINT_LIMITS = np.array(
-    [
-        [-2.7437, 2.7437],
-        [-1.7837, 1.7837],
-        [-2.9007, 2.9007],
-        [-3.0421, -0.1518],
-        [-2.8065, 2.8065],
-        [0.5445, 4.5169],
-        [-3.0159, 3.0159],
-    ],
-    dtype=np.float32,
-)
+from fr3_vla_core.config import (ACTIVE_MODES, ARM_JOINT_NAMES, F_EXEC_HZ, TOPIC_ACTION_CHUNK, TOPIC_BRIDGE_STATUS,  # noqa: E402
+                                 TOPIC_CRISP_GRIPPER, TOPIC_GATE_TRAJ_ACTION, TOPIC_JOINT_STATES, TOPIC_SUPERVISOR,
+                                 TOPIC_TARGET_JOINT, TOPIC_TARGET_PREVIEW, SafetyLimits)
+from fr3_vla_core.motion import (GripperHysteresis, TimedTrajectory, cosine_blend, first_future_index,  # noqa: E402
+                                 limit_arm_trajectory)
+from fr3_vla_core.ros_io import LATCHED_QOS, JointStateCache, msg_to_chunk, s_to_duration, wall_now  # noqa: E402
 
 
-class VlaCrispBridgeNode(Node):
-    def __init__(self, f_exec_hz: float = 30.0, mode: str = "trajectory", blend_steps: int = 8):
+class VlaBridge(Node):
+    def __init__(self, mode="trajectory", f_exec_hz=F_EXEC_HZ, blend_steps=8, limits: SafetyLimits | None = None,
+                 gripper_topic=TOPIC_CRISP_GRIPPER, gate_action=TOPIC_GATE_TRAJ_ACTION, gripper_calibration=None,
+                 stream_hz=100.0):
         super().__init__("vla_crisp_bridge")
-        self.f_exec_hz = f_exec_hz
         self.mode = mode
-        self.blend_steps = max(0, int(blend_steps))
-        self._last_grip_closed: bool | None = None
-        self._prev_arm_traj: np.ndarray | None = None
-        self._prev_dispatch_t: float | None = None
+        self.f = f_exec_hz
+        self.blend_steps = blend_steps
+        self.limits = limits or SafetyLimits()
+        self.joints = JointStateCache(gripper_calibration)
+        self.supervisor = "IDLE"
+        self.prev: TimedTrajectory | None = None  # last dispatched (limited) arm trajectory, absolute time
+        self.grip = GripperHysteresis()
+        self.goal_handle = None
+        self.goal_seq = 0
+        self.stats = {k: 0 for k in ("chunks", "dispatched", "stale", "malformed", "rejected", "refused_by_gate",
+                                     "rate_limited", "clamped", "inactive")}
+        self.last_reason = ""
+        self.cb = MutuallyExclusiveCallbackGroup()  # all state changes are serialized
 
-        # Subscriber to Moaz's Local SmolVLA Node
-        self.create_subscription(
-            Float32MultiArray,
-            "/vla/action_chunk",
-            self._on_action_chunk,
-            10,
-        )
+        self.create_subscription(JointTrajectory, TOPIC_ACTION_CHUNK, self.on_chunk, 10, callback_group=self.cb)
+        for t in TOPIC_JOINT_STATES:
+            self.create_subscription(JointState, t, lambda m, t=t: self.joints.update(t, m, wall_now()), qos_profile_sensor_data)
+        self.create_subscription(String, TOPIC_SUPERVISOR, self.on_supervisor, LATCHED_QOS, callback_group=self.cb)
+        self.grip_pub = self.create_publisher(Float64MultiArray, gripper_topic, 10)
+        self.preview_pub = self.create_publisher(JointState, TOPIC_TARGET_PREVIEW, 10)
+        self.status_pub = self.create_publisher(String, TOPIC_BRIDGE_STATUS, 10)
+        self.traj_ac = None
+        self.target_pub = None
+        if mode == "trajectory":
+            self.traj_ac = ActionClient(self, FollowJointTrajectory, gate_action, callback_group=self.cb)
+        else:
+            self.target_pub = self.create_publisher(JointState, TOPIC_TARGET_JOINT, 10)
+            # interpolated at 100 Hz: a 30 Hz staircase makes an impedance controller jerk at every step
+            self.create_timer(1.0 / stream_hz, self.stream_step, callback_group=self.cb)
+        self.create_timer(0.5, self.publish_status, callback_group=self.cb)
+        L = self.limits
+        self.get_logger().info(
+            f"bridge mode={mode} f_exec={f_exec_hz:.0f} Hz blend={blend_steps} | limits: margin {L.joint_margin} rad, "
+            f"speed {L.speed_fraction:.2f} x vmax, start deviation {L.max_start_deviation} rad, state age {L.max_state_age} s")
 
-        # Publishers / action client to CRISP (gp_control/ASU-FR3) controllers via safety_gate
-        self.traj_ac: ActionClient | None = None
+    # ------------------------------------------------------------------ supervisor
+    def on_supervisor(self, msg: String):
+        new = msg.data.strip().upper() or "IDLE"
+        was_active = self.supervisor in ACTIVE_MODES
+        self.supervisor = new
+        if was_active and new not in ACTIVE_MODES:
+            self.get_logger().warn(f"supervisor -> {new}: stopping VLA motion")
+            self.stop_motion()
+
+    def stop_motion(self):
+        self.prev = None
+        if self.goal_handle is not None:
+            self.goal_handle.cancel_goal_async()  # the trajectory controller then holds where the arm is
+            self.goal_handle = None
+        if self.target_pub is not None:
+            q, t_q, _, _ = self.joints.get()
+            if q is not None:
+                self.publish_joint(self.target_pub, q)  # freeze the impedance target at the measured joints
+
+    # ------------------------------------------------------------------ chunks
+    def on_chunk(self, msg: JointTrajectory):
+        self.stats["chunks"] += 1
+        if self.supervisor not in ACTIVE_MODES:
+            self.stats["inactive"] += 1
+            return
+        try:
+            cid, t_obs, dt, chunk = msg_to_chunk(msg)
+        except ValueError as e:
+            return self.reject("malformed", f"malformed chunk: {e}")
+        if abs(dt * self.f - 1.0) > 0.01:
+            return self.reject("malformed", f"chunk spacing {dt * 1e3:.1f} ms != 1/f_exec")
+        if not np.all(np.isfinite(chunk)):
+            return self.reject("rejected", f"chunk #{cid}: non-finite values")
+
+        now = wall_now()
+        d = first_future_index(t_obs, now + dt, self.f)  # first row at least one period in the future
+        if d >= len(chunk) - 2:
+            return self.reject("stale", f"chunk #{cid} is {(now - t_obs) * 1e3:.0f} ms old (d={d} >= {len(chunk) - 2})")
+
+        q_meas, t_q, _, _ = self.joints.get()
+        if q_meas is None or now - t_q > self.limits.max_state_age:
+            return self.reject("rejected", "no fresh measured joint state")
+
+        # lunge check on the RAW policy output: blending would hide it by easing it in over the seam
+        raw_dev = float(np.max(np.abs(chunk[d, :7] - q_meas)))
+        if raw_dev > self.limits.max_start_deviation:
+            return self.reject("rejected", f"chunk #{cid}: first point {raw_dev:.3f} rad from measured joints "
+                                           f"(> {self.limits.max_start_deviation}); previous trajectory continues")
+        new = TimedTrajectory(t_obs + d * dt, dt, chunk[d:, :7])
+        blended, n_blend = cosine_blend(self.prev, new, self.blend_steps)
+        ref_now = self.prev.hold_sample(now) if self.prev is not None else None  # what the controller tracks now
+        # stream mode is not path-checked by the gate (only lead-limited), so the hand-over may be wider
+        tol = self.limits.max_start_deviation if self.mode == "stream" else None
+        arm, rep = limit_arm_trajectory(blended, q_meas, self.f, self.limits, q_start=ref_now, handover_tol=tol)
+        if not rep.ok:
+            return self.reject("rejected", f"chunk #{cid}: {rep.reason}")
+        self.stats["rate_limited"] += int(rep.rate_limited)
+        self.stats["clamped"] += int(rep.clamped_range)
+        traj = TimedTrajectory(new.t0, dt, arm)
+        self.prev = traj
+
         if self.mode == "trajectory":
-            self.traj_ac = ActionClient(
-                self,
-                FollowJointTrajectory,
-                "/safety_gate/follow_joint_trajectory",
-            )
-        self.target_joint_pub = self.create_publisher(
-            JointState,
-            "/target_joint",
-            10,
-        )
-        self.crisp_grip_pub = self.create_publisher(
-            Float64MultiArray,
-            "/gripper/gripper_position_controller/commands",
-            10,
-        )
+            self.send_goal(traj, now, cid)
+        self.stats["dispatched"] += 1
+        self.publish_preview(traj, now)
 
+        cmd = self.grip.update(float(chunk[d, 7]), now)
+        if cmd is not None:
+            m = Float64MultiArray()
+            m.data = [0.0 if cmd else 1.0]  # crisp_py_franka_hand_adapter: > 0.5 opens
+            self.grip_pub.publish(m)
+            self.get_logger().info(f"gripper -> {'CLOSE' if cmd else 'OPEN'}")
         self.get_logger().info(
-            f"VlaCrispBridgeNode started (mode='{self.mode}', f_exec={self.f_exec_hz:.0f}Hz, "
-            f"blend_steps={self.blend_steps}). "
-            "Bridging /vla/action_chunk -> CRISP FR3 controllers (via safety_gate)."
-        )
+            f"chunk #{cid}: age {(now - t_obs) * 1e3:.0f} ms, skipped {d}, blended {n_blend}, sent {len(arm)} pts "
+            f"(start dev {rep.start_deviation:.3f} rad{', RATE-LIMITED' if rep.rate_limited else ''}"
+            f"{', CLAMPED' if rep.clamped_range else ''})")
 
-    def _on_traj_goal_response(self, chunk_id: int, future):
-        try:
-            goal_handle = future.result()
-        except Exception as e:
-            self.get_logger().warn(f"[Bridge Chunk #{chunk_id}] safety_gate goal error: {e}")
+    def reject(self, kind, reason):
+        self.stats[kind] += 1
+        self.last_reason = reason
+        self.get_logger().warn(reason, throttle_duration_sec=1.0)
+
+    # ------------------------------------------------------------------ dispatch
+    def send_goal(self, traj: TimedTrajectory, now: float, cid: int):
+        if not self.traj_ac.server_is_ready():
+            return self.reject("refused_by_gate", f"{TOPIC_GATE_TRAJ_ACTION} not available")
+        jt = JointTrajectory()
+        jt.joint_names = list(ARM_JOINT_NAMES)  # header.stamp 0 = start now
+        for k, q in enumerate(traj.q):
+            p = JointTrajectoryPoint()
+            p.positions = [float(x) for x in q]
+            p.time_from_start = s_to_duration(traj.t0 + k * traj.dt - now)
+            jt.points.append(p)
+        goal = FollowJointTrajectory.Goal()
+        goal.trajectory = jt
+        self.goal_seq += 1
+        seq = self.goal_seq
+        fut = self.traj_ac.send_goal_async(goal)
+        fut.add_done_callback(lambda f: self.on_goal_response(seq, cid, f))
+
+    def on_goal_response(self, seq, cid, fut):
+        gh = fut.result()
+        if not gh.accepted:
+            return self.reject("refused_by_gate", f"chunk #{cid}: trajectory goal rejected")
+        if self.supervisor not in ACTIVE_MODES:  # stopped while the goal was in flight
+            gh.cancel_goal_async()
             return
-        if not goal_handle.accepted:
-            self.get_logger().warn(f"[Bridge Chunk #{chunk_id}] safety_gate rejected trajectory goal.")
+        if seq == self.goal_seq:
+            self.goal_handle = gh
+        gh.get_result_async().add_done_callback(lambda f: self.on_result(seq, cid, f))
+
+    def on_result(self, seq, cid, fut):
+        res = fut.result().result
+        # a goal superseded by a newer chunk is preempted: only the current goal's failure matters
+        if seq == self.goal_seq and res.error_code != FollowJointTrajectory.Result.SUCCESSFUL:
+            self.reject("refused_by_gate", f"chunk #{cid}: gate/controller error {res.error_code}: {res.error_string}")
+
+    def stream_step(self):
+        if self.prev is None or self.supervisor not in ACTIVE_MODES:
             return
-        res_future = goal_handle.get_result_async()
-        res_future.add_done_callback(lambda f: self._on_traj_result(chunk_id, f))
+        q = self.prev.hold_sample(wall_now())
+        if q is not None:
+            self.publish_joint(self.target_pub, q)
 
-    def _on_traj_result(self, chunk_id: int, future):
-        try:
-            res = future.result().result
-            if res.error_code != 0:
-                self.get_logger().warn(
-                    f"[Bridge Chunk #{chunk_id}] safety_gate trajectory error ({res.error_code}): {res.error_string}"
-                )
-        except Exception:
-            pass
+    def publish_joint(self, pub, q):
+        js = JointState()
+        js.header.stamp = self.get_clock().now().to_msg()
+        js.name = list(ARM_JOINT_NAMES)
+        js.position = [float(x) for x in q]
+        pub.publish(js)
 
-    def _now_stamp(self) -> tuple[int, int]:
-        now_ns = time.time_ns()
-        return int(now_ns // 1_000_000_000), int(now_ns % 1_000_000_000)
+    def publish_preview(self, traj, now, lookahead=0.2):
+        q = traj.hold_sample(now + lookahead)
+        if q is not None:
+            self.publish_joint(self.preview_pub, q)
 
-    def _clamp_arm_joints(self, arm_q: np.ndarray) -> np.ndarray:
-        return np.clip(arm_q, ARM_JOINT_LIMITS[:, 0], ARM_JOINT_LIMITS[:, 1])
-
-    def _blend_with_previous(self, arm_traj: np.ndarray, now_mono: float) -> tuple[np.ndarray, int]:
-        """
-        Bridge-Level Cosine Overlap Blending (C1-smooth seam stitching):
-        Smoothly stitches the first K steps of the newly arrived delay-compensated chunk
-        onto the remaining tail of the previously dispatched chunk using cosine ease-in weights:
-            w[k] = 0.5 * (1 - cos(pi * (k + 1) / (K + 1)))
-            q_out[k] = (1 - w[k]) * q_prev[k + shift] + w[k] * q_new[k]
-        """
-        if self.blend_steps <= 0 or self._prev_arm_traj is None or self._prev_dispatch_t is None:
-            return arm_traj, 0
-
-        shift = int(round(max(0.0, now_mono - self._prev_dispatch_t) * self.f_exec_hz))
-        if shift >= len(self._prev_arm_traj):
-            return arm_traj, 0
-
-        prev_tail = self._prev_arm_traj[shift:]
-        m = min(self.blend_steps, len(prev_tail), len(arm_traj))
-        if m <= 0:
-            return arm_traj, 0
-
-        k = np.arange(1, m + 1, dtype=np.float32)
-        w = (0.5 * (1.0 - np.cos(np.pi * k / float(m + 1)))).reshape(m, 1)
-        blended = arm_traj.copy()
-        blended[:m] = (1.0 - w) * prev_tail[:m] + w * arm_traj[:m]
-        return blended, m
-
-    def _on_action_chunk(self, msg: Float32MultiArray):
-        data = msg.data
-        if len(data) < 5:
-            return
-
-        chunk_id = int(data[0])
-        obs_sec_day = float(data[1])
-        obs_nsec_ms = float(data[2])
-        horizon = int(data[3])
-        action_dim = int(data[4])
-
-        raw_chunk = np.array(data[5:], dtype=np.float32).reshape(horizon, action_dim)
-
-        # 1. Delay compensation: d = round((t_now - t_obs) * f_exec)
-        now_sec, now_nanosec = self._now_stamp()
-        t_now_ms = float(now_sec % 86400) * 1000.0 + (float(now_nanosec) / 1e6)
-        t_obs_ms = obs_sec_day * 1000.0 + obs_nsec_ms
-        dt_sec = max(0.0, (t_now_ms - t_obs_ms) / 1000.0)
-        d = int(round(dt_sec * self.f_exec_hz))
-
-        if d >= horizon:
-            self.get_logger().warn(
-                f"[Chunk #{chunk_id}] Delay d={d} >= horizon={horizon} (dt={dt_sec*1000.0:.1f}ms); dropping stale chunk."
-            )
-            return
-
-        valid_chunk = raw_chunk[d:]  # (N_valid, 8)
-        n_valid = valid_chunk.shape[0]
-
-        # 2. Bridge-level cosine overlap blending + clamp 7 arm joints to FR3 physical limits
-        now_mono = time.monotonic()
-        arm_traj, n_blended = self._blend_with_previous(valid_chunk[:, :7], now_mono)
-        arm_traj = self._clamp_arm_joints(arm_traj)
-        self._prev_arm_traj = arm_traj.copy()
-        self._prev_dispatch_t = now_mono
-        gripper_val = float(valid_chunk[0, 7])
-
-        # 3. Publish arm command to CRISP controllers (through safety_gate)
-        if self.mode == "trajectory" and self.traj_ac is not None:
-            jt = JointTrajectory()
-            # Leave stamp at 0 so joint_trajectory_controller executes immediately
-            jt.joint_names = ARM_JOINT_NAMES
-            dt_step = 1.0 / self.f_exec_hz
-            for step_i in range(n_valid):
-                pt = JointTrajectoryPoint()
-                pt.positions = [float(x) for x in arm_traj[step_i]]
-                t_from_start = (step_i + 1) * dt_step
-                sec = int(t_from_start)
-                nanosec = int((t_from_start - sec) * 1e9)
-                pt.time_from_start = Duration(sec=sec, nanosec=nanosec)
-                jt.points.append(pt)
-            if self.traj_ac.server_is_ready():
-                goal = FollowJointTrajectory.Goal()
-                goal.trajectory = jt
-                send_future = self.traj_ac.send_goal_async(goal)
-                send_future.add_done_callback(
-                    lambda f, cid=chunk_id: self._on_traj_goal_response(cid, f)
-                )
-            else:
-                self.get_logger().warn(
-                    f"[Bridge Chunk #{chunk_id}] /safety_gate/follow_joint_trajectory not ready; skipped trajectory goal."
-                )
-
-        # Always publish lookahead JointState to /target_joint
-        # (drives CRISP joint_impedance_controller / torque_feedback_controller and RViz target_viz ghost arm)
-        lookahead_idx = min(5, n_valid - 1)
-        tj = JointState()
-        tj.header.stamp.sec = now_sec
-        tj.header.stamp.nanosec = now_nanosec
-        tj.name = list(ARM_JOINT_NAMES)
-        tj.position = [float(x) for x in arm_traj[lookahead_idx]]
-        self.target_joint_pub.publish(tj)
-
-        # 4. Publish gripper command to CRISP's crisp_py_franka_hand_adapter
-        #    (<= 0.5 closes gripper, > 0.5 opens gripper)
-        grip_closed = bool(gripper_val < 0.015)
-        if grip_closed != self._last_grip_closed:
-            crisp_grip = Float64MultiArray()
-            crisp_grip.data = [0.0 if grip_closed else 1.0]
-            self.crisp_grip_pub.publish(crisp_grip)
-            self._last_grip_closed = grip_closed
-
-        self.get_logger().info(
-            f"[Bridge Chunk #{chunk_id}] dt={dt_sec*1000.0:.1f}ms | skipped d={d} | "
-            f"blended={n_blended} | sent {n_valid} steps ({self.mode}) -> CRISP FR3 stack"
-        )
+    def publish_status(self):
+        s = String()
+        s.data = json.dumps(dict(self.stats, mode=self.mode, supervisor=self.supervisor, last_reason=self.last_reason))
+        self.status_pub.publish(s)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Bridge Moaz's SmolVLA node to CRISP FR3 stack (gp_control/ASU-FR3)")
-    parser.add_argument("--f-exec-hz", type=float, default=30.0)
-    parser.add_argument(
-        "--blend-steps",
-        type=int,
-        default=8,
-        help="Bridge-level cosine overlap blending steps across chunk seams (default: 8 = 267ms @ 30Hz; 0 disables)",
-    )
-    parser.add_argument(
-        "--mode",
-        choices=["trajectory", "target_joint"],
-        default="trajectory",
-        help="'trajectory' sends FollowJointTrajectory goals to /safety_gate/follow_joint_trajectory + lookahead to /target_joint; 'target_joint' publishes only to /target_joint (for joint_impedance_controller via safety_gate)",
-    )
-    args, ros_args = parser.parse_known_args()
-
+    p = argparse.ArgumentParser(description="VLA -> CRISP bridge")
+    p.add_argument("--mode", choices=["trajectory", "stream"], default="trajectory")
+    p.add_argument("--f-exec-hz", type=float, default=F_EXEC_HZ)
+    p.add_argument("--blend-steps", type=int, default=8, help="0 disables (use with --rtc)")
+    d = SafetyLimits()
+    p.add_argument("--speed-fraction", type=float, default=d.speed_fraction)
+    p.add_argument("--joint-margin", type=float, default=d.joint_margin)
+    p.add_argument("--max-start-deviation", type=float, default=d.max_start_deviation)
+    p.add_argument("--max-state-age", type=float, default=d.max_state_age)
+    p.add_argument("--stream-hz", type=float, default=100.0, help="stream mode publish rate")
+    p.add_argument("--gripper-topic", default=TOPIC_CRISP_GRIPPER)
+    p.add_argument("--gate-action", default=TOPIC_GATE_TRAJ_ACTION)
+    args, ros_args = p.parse_known_args()
+    if args.speed_fraction > 0.6 or args.joint_margin < 0.10:
+        p.error("limits looser than the CRISP gate (speed trip 0.70 x vmax, margin 0.10 rad) make the gate trip/refuse")
+    limits = SafetyLimits(joint_margin=args.joint_margin, speed_fraction=args.speed_fraction,
+                          max_start_deviation=args.max_start_deviation, max_state_age=args.max_state_age)
     rclpy.init(args=ros_args)
-    node = VlaCrispBridgeNode(f_exec_hz=args.f_exec_hz, mode=args.mode, blend_steps=args.blend_steps)
+    node = VlaBridge(args.mode, args.f_exec_hz, args.blend_steps, limits, args.gripper_topic, args.gate_action,
+                    stream_hz=args.stream_hz)
+    ex = SingleThreadedExecutor()  # all callbacks are short and non-blocking
+    ex.add_node(node)
     try:
-        rclpy.spin(node)
-    except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
+        ex.spin()
+    except (KeyboardInterrupt, ExternalShutdownException):
         pass
     finally:
+        node.stop_motion()
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

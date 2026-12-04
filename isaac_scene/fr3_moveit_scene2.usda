@@ -456,7 +456,7 @@ def Xform "World"
             )
             prepend uint inputs:execIn.connect = </World/ActionGraph/on_playback_tick.outputs:tick>
             custom uint inputs:height = 480
-            custom uint inputs:width = 640
+            custom uint inputs:width = 848
             token node:type = "isaacsim.core.nodes.IsaacCreateRenderProduct"
             int node:typeVersion = 2
             custom uint outputs:execOut (
@@ -490,7 +490,7 @@ def Xform "World"
             )
             prepend uint inputs:execIn.connect = </World/ActionGraph/on_playback_tick.outputs:tick>
             custom uint inputs:height = 480
-            custom uint inputs:width = 640
+            custom uint inputs:width = 848
             token node:type = "isaacsim.core.nodes.IsaacCreateRenderProduct"
             int node:typeVersion = 2
             custom uint outputs:execOut (

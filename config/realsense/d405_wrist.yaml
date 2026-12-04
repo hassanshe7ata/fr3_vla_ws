@@ -1,0 +1,36 @@
+# fr3_vla_ws: Intel RealSense D405, wrist camera (dataset role "wrist") -> /camera/d405/color/image_rect_raw
+# The D405 has no separate RGB sensor: colour comes from the depth module, so its colour settings are depth_module.*
+# (rgb_camera.color_profile is IGNORED on a D405; the old launch line `rgb_camera.color_profile:=640x480x30` had no effect).
+# Its imagers are global shutter: no rolling-shutter skew while the arm moves.
+# Check what was applied:  ros2 param dump /camera/d405 | grep depth_module
+
+# ---- streams: colour only
+enable_color: true
+depth_module.color_profile: 848x480x30   # 16:9, full width of the ~87 deg field of view
+depth_module.color_format: RGB8
+enable_depth: false
+enable_infra: false
+enable_infra1: false
+enable_infra2: false
+
+# ---- image appearance: fixed. Exposure is shared with the (disabled) depth stream.
+depth_module.enable_auto_exposure: false
+depth_module.exposure: 10000   # microseconds -> 10 ms (flicker-free on 50 Hz mains); shorter if fast wrist motion blurs
+depth_module.gain: 32          # tune with the lab light; the gripper is close to the lens, avoid saturating the fingers
+depth_module.hdr_enabled: false   # MUST stay off: HDR alternates exposure frame by frame, so the colour images would
+                                  # flicker between two brightnesses (HDR is meant for the depth stream only)
+# The D405 colour path has its own ISP controls on some firmware (contrast, saturation, sharpness, gamma...):
+# list them with  ros2 param list /camera/d405 | grep depth_module  and pin them at their defaults like the D435 file.
+# White balance on the D405 colour path: check the names first (ros2 param list /camera/d405 | grep -i white)
+# and, if present, fix them like on the D435:
+# depth_module.enable_auto_white_balance: false
+# depth_module.white_balance: 4600.0
+
+# ---- robustness / timing
+initial_reset: true
+reconnect_timeout: 6.0
+wait_for_device_timeout: -1.0
+global_time_enabled: true
+diagnostics_period: 1.0
+publish_tf: true
+tf_publish_rate: 0.0

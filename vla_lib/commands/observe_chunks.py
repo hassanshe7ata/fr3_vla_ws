@@ -1,140 +1,118 @@
 #!/usr/bin/env python3
-"""
-vla chunks -- Live observer for /vla/action_chunk, /vla/metrics, /vla/instruction, and current FR3 joints.
-"""
+"""vla chunks -- live view of /vla/action_chunk (JointTrajectory), /vla/metrics and /vla/bridge_status."""
 
 import argparse
+import json
+import os
 import sys
 import time
 
-import numpy as np
-import rclpy
-from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import JointState
-from std_msgs.msg import Float32MultiArray, String
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
+import numpy as np  # noqa: E402
+import rclpy  # noqa: E402
+from rclpy.node import Node  # noqa: E402
+from rclpy.qos import qos_profile_sensor_data  # noqa: E402
+from sensor_msgs.msg import JointState  # noqa: E402
+from std_msgs.msg import Float32MultiArray, String  # noqa: E402
+from trajectory_msgs.msg import JointTrajectory  # noqa: E402
 
-JOINTS = [f"fr3_joint{i}" for i in range(1, 8)]
-LIMITS_DEG = np.degrees(
-    [
-        [-2.7437, 2.7437],
-        [-1.7837, 1.7837],
-        [-2.9007, 2.9007],
-        [-3.0421, -0.1518],
-        [-2.8065, 2.8065],
-        [0.5445, 4.5169],
-        [-3.0159, 3.0159],
-    ]
-)
+from fr3_vla_core.config import (JOINT_LOWER, JOINT_UPPER, TOPIC_ACTION_CHUNK, TOPIC_ACTION_CHUNK_DEBUG,  # noqa: E402
+                                 TOPIC_BRIDGE_STATUS, TOPIC_INSTRUCTION, TOPIC_JOINT_STATES, TOPIC_METRICS,
+                                 SafetyLimits)
+from fr3_vla_core.ros_io import JointStateCache, msg_to_chunk, wall_now  # noqa: E402
+
+L = SafetyLimits()
 
 
 class ChunksObserver(Node):
-    def __init__(self):
+    def __init__(self, debug=False):
         super().__init__("vla_chunks_observer")
-        self.q_deg = None
-        self.instruction = "pick up the object (default)"
+        self.joints = JointStateCache()
+        self.instruction = "(none)"
         self.metrics = None
-        self.latest_chunk = None
-        self.chunk_count = 0
+        self.bridge = {}
+        self.chunk = None
+        self.count = 0
+        self.error = ""
+        for t in TOPIC_JOINT_STATES:
+            self.create_subscription(JointState, t, lambda m, t=t: self.joints.update(t, m, wall_now()), qos_profile_sensor_data)
+        self.create_subscription(String, TOPIC_INSTRUCTION, lambda m: setattr(self, "instruction", m.data), 10)
+        self.create_subscription(Float32MultiArray, TOPIC_METRICS, lambda m: setattr(self, "metrics", list(m.data)), 10)
+        self.create_subscription(String, TOPIC_BRIDGE_STATUS, lambda m: self.bridge.update(json.loads(m.data)), 10)
+        self.create_subscription(JointTrajectory, TOPIC_ACTION_CHUNK_DEBUG if debug else TOPIC_ACTION_CHUNK, self.on_chunk, 10)
 
-        self.create_subscription(JointState, "/joint_states", self._on_js, qos_profile_sensor_data)
-        self.create_subscription(JointState, "/isaac_joint_states", self._on_js, qos_profile_sensor_data)
-        self.create_subscription(String, "/vla/instruction", self._on_instr, 10)
-        self.create_subscription(Float32MultiArray, "/vla/metrics", self._on_metrics, 10)
-        self.create_subscription(Float32MultiArray, "/vla/action_chunk", self._on_chunk, 10)
-
-    def _on_js(self, msg: JointState):
-        idx = {n: i for i, n in enumerate(msg.name)}
-        if all(n in idx for n in JOINTS):
-            self.q_deg = np.degrees([msg.position[idx[n]] for n in JOINTS])
-
-    def _on_instr(self, msg: String):
-        text = msg.data.strip()
-        if text:
-            self.instruction = text
-
-    def _on_metrics(self, msg: Float32MultiArray):
-        if len(msg.data) >= 5:
-            self.metrics = list(msg.data[:5])
-
-    def _on_chunk(self, msg: Float32MultiArray):
-        d = np.array(msg.data, dtype=np.float32)
-        if len(d) < 5:
-            return
-        cid, h, dim = int(d[0]), int(d[3]), int(d[4])
-        c = d[5:].reshape(h, dim)
-        self.latest_chunk = (cid, h, dim, c)
-        self.chunk_count += 1
+    def on_chunk(self, msg):
+        try:
+            self.chunk = msg_to_chunk(msg)
+            self.error = ""
+        except ValueError as e:
+            self.error = str(e)
+        self.count += 1
 
     def render(self) -> str:
-        lines = []
-        lines.append("=" * 84)
-        lines.append(f'  VLA ACTION CHUNKS OBSERVER | Instruction: "{self.instruction}"')
-        if self.metrics is not None:
-            cid, t_pre, t_inf, t_tot, obs_age = self.metrics
-            lines.append(
-                f"  Metrics: Chunk #{int(cid)} | T_pre={t_pre:.1f}ms | T_inf={t_inf:.1f}ms | "
-                f"T_total={t_tot:.1f}ms | obs_age={obs_age:.1f}ms"
-            )
-        lines.append("=" * 84)
-
-        if self.latest_chunk is None:
-            lines.append("  Waiting for /vla/action_chunk ...")
-            lines.append("=" * 84)
-            return "\n".join(lines)
-
-        cid, h, dim, c = self.latest_chunk
-        arm_deg = np.degrees(c[:, :7])
-        grip_mm = c[:, 7] * 1000.0
-        mid = h // 2
-        lines.append(
-            f"  Chunk #{cid} (shape={h}x{dim}) | Gripper: {grip_mm[0]:.1f}mm -> {grip_mm[-1]:.1f}mm"
-        )
-        lines.append(
-            "  Joint   Cur[deg]   Step0[deg]   Step25[deg]   Step49[deg]   Delta(0-Cur)    Limit[deg]        Status"
-        )
+        out = ["=" * 96, f'  VLA CHUNKS | instruction: "{self.instruction}"']
+        if self.metrics:
+            cid, age, inf, tot, n = self.metrics[:5]
+            out.append(f"  policy: chunk #{int(cid)} | image age {age:.0f} ms | inference {inf:.0f} ms | obs->publish {tot:.0f} ms")
+        if self.bridge:
+            b = self.bridge
+            out.append(f"  bridge [{b.get('mode')}, supervisor {b.get('supervisor')}]: dispatched {b.get('dispatched')} | "
+                       f"rejected {b.get('rejected')} | stale {b.get('stale')} | gate refused {b.get('refused_by_gate')} | "
+                       f"rate-limited {b.get('rate_limited')} | clamped {b.get('clamped')}")
+            if b.get("last_reason"):
+                out.append(f"  last problem: {b['last_reason']}")
+        out.append("=" * 96)
+        if self.error:
+            out.append(f"  MALFORMED CHUNK: {self.error}")
+        if self.chunk is None:
+            out.append("  waiting for chunks ...")
+            return "\n".join(out)
+        cid, t_obs, dt, c = self.chunk
+        q, _, g, _ = self.joints.get()
+        h = len(c)
+        out.append(f"  chunk #{cid}: {h} x {c.shape[1]} @ {1 / dt:.0f} Hz, age at receipt {(wall_now() - t_obs) * 1e3:.0f} ms | "
+                   f"gripper opening {c[0, 7]:.2f} -> {c[-1, 7]:.2f} (measured {g if g is not None else float('nan'):.2f})")
+        out.append("  joint   measured   step0    mid      last    step0-meas   max speed      range [deg]        flags")
+        deg = np.degrees
+        speed = np.max(np.abs(np.diff(c[:, :7], axis=0)), axis=0) / dt / L.vmax
         for i in range(7):
-            cur_s = f"{self.q_deg[i]:+7.2f}" if self.q_deg is not None else "    n/a"
-            dl_s = f"{arm_deg[0, i] - self.q_deg[i]:+7.2f} deg" if self.q_deg is not None else "        n/a"
-            lo, hi = LIMITS_DEG[i]
-            oob = np.any((arm_deg[:, i] < lo) | (arm_deg[:, i] > hi))
-            st = "CLAMPED" if oob else "OK"
-            lines.append(
-                f"  j{i+1}      {cur_s}      {arm_deg[0, i]:+7.2f}       {arm_deg[mid, i]:+7.2f}       "
-                f"{arm_deg[-1, i]:+7.2f}    {dl_s}   [{lo:+6.1f}, {hi:+6.1f}]   {st}"
-            )
-        lines.append("=" * 84)
-        return "\n".join(lines)
+            cur = f"{deg(q[i]):+8.2f}" if q is not None else "     n/a"
+            dl = f"{deg(c[0, i] - q[i]):+8.2f}" if q is not None else "     n/a"
+            flags = []
+            if np.any(c[:, i] < JOINT_LOWER[i] + L.joint_margin) or np.any(c[:, i] > JOINT_UPPER[i] - L.joint_margin):
+                flags.append("WILL-CLAMP")
+            if speed[i] > L.speed_fraction:
+                flags.append("WILL-RATE-LIMIT")
+            out.append(f"  j{i + 1}    {cur}  {deg(c[0, i]):+8.2f} {deg(c[h // 2, i]):+8.2f} {deg(c[-1, i]):+8.2f}   {dl}"
+                       f"     {speed[i]:5.2f} vmax  [{deg(JOINT_LOWER[i]):+7.1f},{deg(JOINT_UPPER[i]):+7.1f}]  {' '.join(flags)}")
+        return "\n".join(out)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Observe live /vla/action_chunk output")
-    parser.add_argument("--once", action="store_true", help="Print the first chunk received and exit")
-    parser.add_argument("--timeout", type=float, default=6.0, help="Max wait in seconds for --once (default: 6.0)")
-    args, ros_args = parser.parse_known_args()
-
+    p = argparse.ArgumentParser(description="Observe /vla/action_chunk")
+    p.add_argument("--once", action="store_true")
+    p.add_argument("--timeout", type=float, default=6.0)
+    p.add_argument("--debug", action="store_true", help="watch /vla/action_chunk_debug (dimension-mismatch checkpoints)")
+    args, ros_args = p.parse_known_args()
     rclpy.init(args=ros_args)
-    node = ChunksObserver()
-
+    node = ChunksObserver(args.debug)
     try:
         if args.once:
             t0 = time.monotonic()
-            while rclpy.ok() and node.latest_chunk is None and (time.monotonic() - t0) < args.timeout:
+            while rclpy.ok() and node.chunk is None and time.monotonic() - t0 < args.timeout:
                 rclpy.spin_once(node, timeout_sec=0.05)
             print(node.render())
         else:
-            is_tty = sys.stdout.isatty()
-            last_drawn_count = -1
+            last = -1
             while rclpy.ok():
                 rclpy.spin_once(node, timeout_sec=0.05)
-                if node.chunk_count != last_drawn_count:
-                    if is_tty:
+                if node.count != last:
+                    if sys.stdout.isatty():
                         sys.stdout.write("\033[2J\033[H")
-                    sys.stdout.write(node.render() + "\n")
-                    sys.stdout.write("Press Ctrl+C to exit.\n")
+                    sys.stdout.write(node.render() + "\nCtrl+C to exit\n")
                     sys.stdout.flush()
-                    last_drawn_count = node.chunk_count
+                    last = node.count
     except KeyboardInterrupt:
         pass
     finally:

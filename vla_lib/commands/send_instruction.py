@@ -5,11 +5,17 @@ Waits briefly for ROS 2 DDS discovery and publishes multiple times to ensure del
 """
 
 import argparse
+import os
+import sys
 import time
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
 import rclpy
 from rclpy.node import Node
 from std_msgs.msg import String
+
+from fr3_vla_core.ros_io import LATCHED_QOS  # noqa: E402
 
 
 def main():
@@ -25,7 +31,7 @@ def main():
 
     rclpy.init(args=ros_args)
     node = Node("vla_instruction_sender")
-    pub = node.create_publisher(String, "/vla/instruction", 10)
+    pub = node.create_publisher(String, "/vla/instruction", LATCHED_QOS)  # latched: the policy node requires it
 
     try:
         # Wait up to 1.5s for at least one subscriber (e.g., local_vla_node) to discover this publisher

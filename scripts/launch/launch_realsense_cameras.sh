@@ -48,18 +48,12 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-echo "=== 2. Launching RealSense D405 (Wrist) -> /camera/d405/color/image_rect_raw ==="
-ros2 launch realsense2_camera rs_launch.py \
-    camera_namespace:=camera camera_name:=d405 device_type:=d405 \
-    enable_color:=true enable_depth:=false enable_infra1:=false enable_infra2:=false &
-
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+echo "=== 2. RealSense D405 (wrist) with config/realsense/d405_wrist.yaml -> /camera/d405/color/image_rect_raw ==="
+bash "$HERE/start_realsense.sh" d405 &
 sleep 2
-
-echo "=== 3. Launching RealSense D435 (Overhead) -> /camera/d435/color/image_raw ==="
-ros2 launch realsense2_camera rs_launch.py \
-    camera_namespace:=camera camera_name:=d435 device_type:=d435 \
-    enable_color:=true enable_depth:=false enable_infra1:=false enable_infra2:=false \
-    rgb_camera.color_profile:=640x480x30 &
+echo "=== 3. RealSense D435 (overhead) with config/realsense/d435_overhead.yaml -> /camera/d435/color/image_raw ==="
+bash "$HERE/start_realsense.sh" d435 &
 
 if [ "$1" == "--check" ]; then
     sleep 4
@@ -104,7 +98,7 @@ fi
 echo "=== 4. Starting rosbridge_websocket (ws://localhost:9090) & Live Web Dashboard (http://localhost:8080) ==="
 sleep 3
 ros2 launch rosbridge_server rosbridge_websocket_launch.xml >/dev/null 2>&1 &
-python3 /root/fr3_vla_ws/scripts/nodes/camera_web_dashboard.py --port 8080 &
+python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/scripts/nodes/camera_web_dashboard.py" --port 8080 &
 
 echo "=================================================================="
 echo " Both RealSense cameras are running!"

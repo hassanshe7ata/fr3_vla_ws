@@ -19,6 +19,9 @@ docker run -it --rm --name fr3_vla \
   -e RMW_IMPLEMENTATION=rmw_fastrtps_cpp \
   -e FASTRTPS_DEFAULT_PROFILES_FILE=/root/fastdds_udp.xml \
   -e HF_HOME=/root/.cache/huggingface \
+  -e VLA_MODEL_ID="${VLA_MODEL_ID:-}" \
+  -e FR3_SETUP="${FR3_SETUP:-}" \
+  -e FR3_OPERATOR="${FR3_OPERATOR:-}" \
   -v /tmp/.X11-unix:/tmp/.X11-unix:rw \
   -v /dev:/dev \
   -v "$SCRIPT_DIR/config/fastdds_udp.xml":/root/fastdds_udp.xml:ro \

@@ -1,0 +1,46 @@
+# fr3_vla_ws: Intel RealSense D435, environment camera (dataset role "overhead") -> /camera/d435/color/image_raw
+# Loaded by scripts/launch/*.sh as rs_launch.py config_file:= (values here override the launch arguments).
+# realsense-ros 4.59 / librealsense 2.59. Keys that rs_launch.py does not declare (exposure, gain, white balance...)
+# print a "not supported" warning at launch but are still applied by the node.
+# Check what was applied:  ros2 param dump /camera/d435 | grep rgb_camera
+
+# ---- streams: colour only (the policy uses RGB; depth/IR would only cost USB bandwidth)
+enable_color: true
+rgb_camera.color_profile: 848x480x30   # 16:9 = the full 69 x 42 deg field of view; 640x480 is a 4:3 crop (~55 deg wide)
+rgb_camera.color_format: RGB8
+enable_depth: false
+enable_infra: false
+enable_infra1: false
+enable_infra2: false
+enable_gyro: false
+enable_accel: false
+
+# ---- image appearance: FIXED, identical in every session and at deployment
+rgb_camera.enable_auto_exposure: false
+rgb_camera.exposure: 100                 # 0.1 ms units -> 10 ms: a multiple of 10 ms is flicker-free on 50 Hz mains lighting
+rgb_camera.gain: 64                      # raise gain (or light) before raising exposure: the RGB sensor is rolling shutter
+rgb_camera.auto_exposure_priority: false # never lower the frame rate to expose longer (keeps 30 fps)
+rgb_camera.enable_auto_white_balance: false
+rgb_camera.white_balance: 4600.0         # tune once under the lab light, then keep
+rgb_camera.power_line_frequency: 1       # 1 = 50 Hz (only used if auto exposure is ever re-enabled)
+
+# ---- in-camera image processing (ISP): pinned to the device defaults, NOT tuned for looks.
+# The policy needs the same pixels in every session; pinning protects against a firmware update or a previous
+# realsense-viewer session changing them. Robustness to colour/brightness changes is added at TRAINING time
+# (LeRobot image augmentation), not here. Verify ranges/defaults: ros2 param describe /camera/d435 rgb_camera.<name>
+rgb_camera.brightness: 0               # offset, not exposure: keep 0
+rgb_camera.contrast: 50
+rgb_camera.gamma: 300
+rgb_camera.hue: 0
+rgb_camera.saturation: 64              # there is no automatic saturation: it is a fixed ISP gain
+rgb_camera.sharpness: 50               # higher = halos + amplified noise that the policy can latch onto
+rgb_camera.backlight_compensation: 0   # only acts with auto exposure (off here)
+
+# ---- robustness / timing
+initial_reset: true            # hardware reset at start: recovers a camera left in a bad state by a crashed driver
+reconnect_timeout: 6.0
+wait_for_device_timeout: -1.0  # wait for the device instead of exiting (unplugged camera = warning, not a stopper)
+global_time_enabled: true      # header stamps in host time (the pipeline trusts plausible camera stamps)
+diagnostics_period: 1.0        # /diagnostics with the real frame rate, 1 Hz
+publish_tf: true
+tf_publish_rate: 0.0

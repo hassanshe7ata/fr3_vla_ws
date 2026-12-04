@@ -12,13 +12,14 @@ import os
 import subprocess
 import sys
 
-DEMO_REPO_ID = "moaz/learning_demo"
-DEMO_ROOT = "/root/fr3_vla_ws/learning_demo/dataset"
+REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+DEMO_REPO_ID = "local/learning_demo"
+DEMO_ROOT = os.path.join(REPO, "learning_demo", "dataset")
 
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Visualize moaz/learning_demo dataset in Rerun web viewer."
+        description="Visualize a converted LeRobot dataset in Rerun web viewer."
     )
     parser.add_argument(
         "episode",
@@ -30,14 +31,16 @@ def main():
     parser.add_argument(
         "--port",
         type=int,
-        default=9090,
-        help="Web viewer port (default: 9090)",
+        default=9091,
+        help="Web viewer port (default: 9091; 9090 is rosbridge)",
     )
+    parser.add_argument("--root", default=DEMO_ROOT)
+    parser.add_argument("--repo-id", default=DEMO_REPO_ID)
     args = parser.parse_args()
 
-    if not os.path.isdir(DEMO_ROOT):
+    if not os.path.isdir(args.root):
         print(
-            f"[viz-demo] Dataset not found at {DEMO_ROOT}. Run 'vla conv --demo' first.",
+            f"[viz-demo] Dataset not found at {args.root}. Run 'vla conv --demo' first.",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -45,9 +48,9 @@ def main():
     cmd = [
         "lerobot-dataset-viz",
         "--repo-id",
-        DEMO_REPO_ID,
+        args.repo_id,
         "--root",
-        DEMO_ROOT,
+        args.root,
         "--episode-index",
         str(args.episode),
         "--mode",
@@ -56,7 +59,7 @@ def main():
         str(args.port),
     ]
     print(
-        f"[viz-demo] Opening {DEMO_REPO_ID} (episode {args.episode}) -> "
+        f"[viz-demo] Opening {args.repo_id} (episode {args.episode}) -> "
         f"http://localhost:{args.port}/?url=rerun%2Bhttp%3A%2F%2F127.0.0.1%3A9876%2Fproxy&renderer=webgl"
     )
     print("[viz-demo] Press Ctrl+C to stop.")
