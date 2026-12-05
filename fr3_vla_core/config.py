@@ -19,7 +19,13 @@ STATE_DIM = ACTION_DIM = len(ACTION_NAMES)
 JOINT_LOWER = np.array([-2.7437, -1.7837, -2.9007, -3.0421, -2.8065, 0.5445, -3.0159])
 JOINT_UPPER = np.array([2.7437, 1.7837, 2.9007, -0.1518, 2.8065, 4.5169, 3.0159])
 JOINT_VMAX = np.array([2.62, 2.62, 2.62, 2.62, 5.26, 4.18, 5.26])  # rad/s
-READY_Q = np.array([0.0, -np.pi / 4, 0.0, -3 * np.pi / 4, 0.0, np.pi / 2, np.pi / 4])
+# Ready pose: the initial pose of every run and episode (team value, 2026-12-05). Checked with ASU-FR3's MuJoCo model
+# (scene_fric_gravcomp_v8f) and the fin-ray TCP offset 0.12012 m: TCP at (0.461, 0.000, 0.230) m in the base frame,
+# hand pointing straight down (x, y, z, w = 1, 0, 0, 0), gripper open at 0.06 m.
+READY_Q = np.array([0.0, -0.1521, 0.0, -2.4724, 0.0, 2.3288, 0.7853])
+READY_TCP_POS = np.array([0.460, 0.000, 0.230])           # m, base frame
+READY_TCP_QUAT_XYZW = np.array([1.0, 0.0, 0.0, 0.0])      # pointing straight down
+READY_GRIPPER_WIDTH = 0.06                                 # m between the fingers (0.03 m per finger joint)
 
 
 @dataclass(frozen=True)

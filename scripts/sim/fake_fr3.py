@@ -39,7 +39,7 @@ from sensor_msgs.msg import JointState  # noqa: E402
 from std_msgs.msg import Float64MultiArray, String  # noqa: E402
 
 from fr3_vla_core.config import (ARM_JOINT_NAMES, FINGER_JOINT_NAMES, GRIPPER_CALIBRATIONS, JOINT_LOWER,  # noqa: E402
-                                 JOINT_UPPER, JOINT_VMAX, READY_Q)
+                                 JOINT_UPPER, JOINT_VMAX, READY_GRIPPER_WIDTH, READY_Q)
 from fr3_vla_core.ros_io import s_to_stamp, stamp_to_s  # noqa: E402
 
 GATE_MARGIN, GATE_SPEED, GATE_LEAD = 0.10, 0.70, 0.25
@@ -51,8 +51,8 @@ class FakeFR3(Node):
         super().__init__("fake_fr3")
         self.q = READY_Q.copy() if start_q is None else np.asarray(start_q, dtype=float)
         self.dq = np.zeros(7)
-        self.finger = CAL.open
-        self.finger_target = CAL.open
+        self.finger = READY_GRIPPER_WIDTH / 2      # per finger joint, the ready pose's opening
+        self.finger_target = self.finger
         self.tau = tau
         self.dt = 1.0 / rate
         self.lock = threading.Lock()

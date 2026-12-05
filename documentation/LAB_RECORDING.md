@@ -71,7 +71,9 @@ vla rec status      # frames, dropped frames, last saved file, gripper command s
 The task text is fixed per episode; use **the same wording** for the same task in every episode and at deployment.
 
 Demonstration rules (they decide whether the VLA can execute what it learns):
-1. **Start every episode from the same home pose** (VR B button = home) with the gripper open.
+1. **Start every episode from the ready pose** `READY_Q = [0, -0.1521, 0, -2.4724, 0, 2.3288, 0.7853]` rad (TCP at
+   0.460, 0, 0.230 m, pointing straight down; `fr3_vla_core/config.py`) with the gripper open at 0.06 m (VR B button = home:
+   check that ASU-FR3's home matches this pose).
 2. Start recording right before moving, stop right after the task is done (no long idle head/tail).
 3. **Move slowly and smoothly.** The bridge executes at most 0.25 × the joint speed limit (0.65 rad/s on joints 1–4,
    roughly 0.15–0.25 m/s at the hand). Faster demonstrations are learned but get slowed down at execution, which shifts

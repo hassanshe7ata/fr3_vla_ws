@@ -38,7 +38,7 @@ from sensor_msgs.msg import JointState  # noqa: E402
 from std_msgs.msg import Float32MultiArray, String  # noqa: E402
 
 sys.path.insert(0, REPO)
-from fr3_vla_core.config import JOINT_VMAX  # noqa: E402
+from fr3_vla_core.config import JOINT_VMAX, READY_Q  # noqa: E402
 from fr3_vla_core.ros_io import LATCHED_QOS  # noqa: E402
 
 PY = sys.executable
@@ -178,7 +178,9 @@ def test_slow_gpu_latency_still_executes(procs, probe, tmp_path):
 def test_faulty_policy_outputs_are_contained(procs, probe, tmp_path, fault):
     fake_args = ()
     if fault == "limits":  # start with joint 4 near its upper limit (-0.1518): the drift must be clamped
-        fake_args = ("--start-q", "0,-0.785,0,-0.42,0,1.571,0.785")
+        q0 = READY_Q.copy()
+        q0[3] = -0.42  # only joint 4 moved; every other joint at the ready pose the mock policy steers to
+        fake_args = ("--start-q", ",".join(f"{v:.4f}" for v in q0))
     run_stack(procs, probe, vla_args=("--mock-fault", fault, "--mock-latency", "0.05"), fake_args=fake_args)
     probe.reset_peak()
     probe.set_mode("VLA_ACTIVE")
@@ -187,7 +189,7 @@ def test_faulty_policy_outputs_are_contained(procs, probe, tmp_path, fault):
     if fault in ("jump", "nan"):
         assert b["rejected"] >= 1, b
     else:
-        assert b["clamped"] >= 1, b
+        assert b["clamped"] >= 1, f"{b}\n" + logs(tmp_path)
     assert probe.fake["refused"] == 0 and probe.fake["range_violations"] == 0
     assert probe.dq_peak < 0.30, f"fault reached the arm: {probe.dq_peak:.2f} x vmax"
 

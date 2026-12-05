@@ -28,7 +28,7 @@ from rclpy.node import Node  # noqa: E402
 from rclpy.qos import qos_profile_sensor_data  # noqa: E402
 from sensor_msgs.msg import Image, JointState  # noqa: E402
 
-from fr3_vla_core.config import ARM_JOINT_NAMES, FINGER_JOINT_NAMES, GRIPPER_CALIBRATIONS, READY_Q  # noqa: E402
+from fr3_vla_core.config import ARM_JOINT_NAMES, FINGER_JOINT_NAMES, GRIPPER_CALIBRATIONS, READY_GRIPPER_WIDTH, READY_Q  # noqa: E402
 from fr3_vla_core.ros_io import s_to_stamp  # noqa: E402
 
 CAL = GRIPPER_CALIBRATIONS["franka_hand"]
@@ -66,7 +66,7 @@ class FakeCameras(Node):
                               ("depth_module.enable_auto_exposure", True), ("depth_module.exposure", 8500),
                               ("depth_module.gain", 16)):
             self.declare_parameter(name, default)
-        self.q, self.g = READY_Q.copy(), 1.0
+        self.q, self.g = READY_Q.copy(), GRIPPER_CALIBRATIONS["franka_hand"].normalize(READY_GRIPPER_WIDTH / 2)
         self.stamps = stamps
         self.drop_after = drop_after
         self.t0 = time.time()
