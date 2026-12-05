@@ -1,0 +1,22 @@
+<!-- CycloneDDS for the fr3_vla container, same settings as ASU-FR3's config/cyclone_isaac.xml:
+     everything on ONE machine over loopback, multicast off, discovery by unicast to localhost
+     (each process takes the next free participant index; the first 30 are searched).
+     Run the ASU-FR3 stack with the same file (CYCLONE_CONFIG=cyclone_isaac.xml) and the same ROS_DOMAIN_ID.
+     Two machines: set ROS_NETWORK_INTERFACE to the LAN interface and add the other host as a <Peer>. -->
+<CycloneDDS xmlns="https://cdds.io/config">
+  <Domain id="any">
+    <General>
+      <Interfaces>
+        <NetworkInterface name="${ROS_NETWORK_INTERFACE}" />
+      </Interfaces>
+      <AllowMulticast>false</AllowMulticast>
+    </General>
+    <Discovery>
+      <ParticipantIndex>auto</ParticipantIndex>
+      <MaxAutoParticipantIndex>30</MaxAutoParticipantIndex>
+      <Peers>
+        <Peer address="localhost"/>
+      </Peers>
+    </Discovery>
+  </Domain>
+</CycloneDDS>

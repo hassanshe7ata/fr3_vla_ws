@@ -66,6 +66,16 @@ publishers() { timeout 10 python3 "$REPO/scripts/tools/topic_publishers.py" "$1"
 
 echo "=== hardware: robot=$ROBOT cameras=$CAMERAS policy=$POLICY bridge=$BRIDGE_MODE ==="
 
+# ROS domains (same numbers as ASU-FR3): 100 = its MuJoCo / Isaac stack, 101 = the real arm, 102 = our standalone fake sim
+DOMAIN="${ROS_DOMAIN_ID:-0}"
+echo "=== ROS_DOMAIN_ID=$DOMAIN  RMW=${RMW_IMPLEMENTATION:-default} ==="
+if [ "$ROBOT" = fake ] && { [ "$DOMAIN" = 100 ] || [ "$DOMAIN" = 101 ]; }; then
+    warn "fake robot on domain $DOMAIN, which belongs to ASU-FR3 (100 sim, 101 real): use ./start-vla.sh standalone (domain 102) for the fake sim"
+fi
+if [ "$ROBOT" = crisp ] && [ "$DOMAIN" != 100 ] && [ "$DOMAIN" != 101 ]; then
+    warn "robot=crisp but ROS_DOMAIN_ID=$DOMAIN: ASU-FR3 runs on 100 (mujoco/isaac) or 101 (real); start the container with ./start-vla.sh mujoco|real"
+fi
+
 # ------------------------------------------------------------------ robot
 if [ "$ROBOT" = fake ]; then
     n=$(publishers /joint_states); n=${n:-0}

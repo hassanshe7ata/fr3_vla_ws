@@ -4,7 +4,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
         python3-venv python3-pip python3-dev git ffmpeg \
         libgl1 libglib2.0-0 v4l-utils usbutils \
-        ros-jazzy-rmw-fastrtps-cpp \
+        ros-jazzy-rmw-fastrtps-cpp ros-jazzy-rmw-cyclonedds-cpp \
         ros-jazzy-sensor-msgs ros-jazzy-std-msgs ros-jazzy-trajectory-msgs ros-jazzy-control-msgs \
         ros-jazzy-realsense2-camera ros-jazzy-realsense2-description \
         ros-jazzy-rosbridge-suite ros-jazzy-rviz2 ros-jazzy-rqt-image-view \

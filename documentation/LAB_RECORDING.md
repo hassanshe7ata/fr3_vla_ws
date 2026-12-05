@@ -51,7 +51,7 @@ Route the cable along the arm with slack at every joint; a pulled cable shifts t
 ## 2. Before each session (checklist)
 
 - [ ] Robot, CRISP stack, gate, VR teleop and `vr_gripper` running; `./fr3 gate reset` if tripped.
-- [ ] `fr3_vla` container: `FR3_SETUP=real_lab FR3_OPERATOR=<name> ./start-vla.sh`
+- [ ] `fr3_vla` container: `FR3_SETUP=real_lab FR3_OPERATOR=<name> ./start-vla.sh real` (ROS domain 101, the same as ASU-FR3's real stack)
 - [ ] Cameras: `bash scripts/launch/launch_realsense_cameras.sh` (or `run_integrated_system.sh --realsense` later).
 - [ ] `vla in --once`: both cameras **LIVE** ~30 FPS, joints **LIVE**, gripper opening moves 0 ↔ 1 when you open/close.
 - [ ] Reference image saved and compared (camera pose unchanged).

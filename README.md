@@ -23,14 +23,18 @@ config/realsense/    d435_overhead.yaml, d405_wrist.yaml: versioned camera setti
 scripts/tools/       bench_smolvla.py (latency per GPU / dtype / denoising steps)
 vla_lib/             `vla` CLI (vla help)
 tests/               unit + end-to-end tests (no GPU): `vla test`
-docker/, start-vla.sh, config/fastdds_udp.xml, isaac_scene/
+docker/, start-vla.sh, config/cyclone_vla.xml (+ fastdds_udp.xml), isaac_scene/
 ```
 
 ## Setup
 
 ```bash
 docker build -t fr3_vla:jazzy -f docker/Dockerfile .      # RTX 4070 locally or an AWS GPU instance
-./start-vla.sh                                            # mounts the repo, HF cache, DDS profile
+./start-vla.sh standalone                                 # our fake sim only            ROS_DOMAIN_ID 102
+./start-vla.sh mujoco                                     # with ASU-FR3 `./fr3 up mujoco` ROS_DOMAIN_ID 100 (also: isaac)
+./start-vla.sh real                                       # with ASU-FR3 `./fr3 up real`   ROS_DOMAIN_ID 101
+# RMW: CycloneDDS like ASU-FR3 (RMW=fastdds to change; both stacks must match). Same machine: run ASU-FR3 with
+# CYCLONE_CONFIG=cyclone_isaac.xml (unicast over lo, the same settings as config/cyclone_vla.xml).
 mkdir -p ~/.local/bin && ln -sf "$(pwd)/vla_lib/vla" ~/.local/bin/vla   # optional: `vla` from host terminals
 ```
 The Isaac scenes reference `isaac_scene/src/` (robot / gripper USDs, git-ignored) and, in `fr3_moveit_scene.usda`,
@@ -45,7 +49,7 @@ vla instruct "insert the orange peg into the blue hole"
 vla mode on        # the arm moves only while the supervisor is VLA_ACTIVE
 vla chunks         # chunks, latency, bridge decisions;   vla mode off  stops the arm
 
-# 1. Isaac Sim / real robot with the CRISP stack running (see ASU-FR3)
+# 1. ASU-FR3 running (MuJoCo physics, Isaac only renders the cameras; or the real FR3)
 export VLA_MODEL_ID=<your FR3 fine-tuned SmolVLA checkpoint>
 vla rb crisp trajectory            # or: vla rb realsense ... ; vla rr ... for RTC
 # choose every piece explicitly (missing devices are reported as warnings, the rest keeps running):
