@@ -595,6 +595,12 @@ def Xform "World"
 
             over "Camera_OmniVision_OV9782_Color"
             {
+                # D455 mesh kept for convenience, but the LENS is the real overhead D435's: its OV9782 default
+                # (focalLength 1.93 -> 90.5 deg wide) made objects ~1.45x smaller than in the real D435 (69.6 deg at 848x480,
+                # fx ~610 px). focalLength = horizontalAperture * fx / width = 3.896 * 609.5 / 848. Replace fx with the lab
+                # camera_info value: focalLength = 3.896 * K[0] / 848.
+                float focalLength = 2.80
+                float horizontalAperture = 3.896
                 custom uniform vector3d omni:kit:centerOfInterest = (0, 0, -100)
                 quatd xformOp:orient = (0.4999999999999997, 0.5000000000000001, 0.5000000000000001, 0.5)
                 double3 xformOp:scale = (1, 0.9999989867210388, 1)

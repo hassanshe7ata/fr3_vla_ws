@@ -120,9 +120,11 @@ a certified USB-C 3.x cable with strain relief and slack at every joint.
 
 ## 4. Simulation to real alignment (Isaac Sim)
 Mixing sim and real data, or testing a policy in sim, needs the same field of view and pose:
-- Replace the overhead **D455** asset with a camera whose focal length/aperture reproduce the real D435's
-  `camera_info` (at 848x480: about 69° wide); place it at the real mount pose (see `LAB_RECORDING.md`), not at
-  (1.55, 0, 1.15) m.
+- Overhead: the **D455** asset is kept (it ships with Isaac), but its lens is overridden with the D435's
+  (`focalLength 2.80`, `horizontalAperture 3.896` -> 69.6° wide at 848x480). Before that it was 90.5° wide: objects
+  looked ~1.45x smaller than in the real camera, a critical gap for training on Isaac images. At the lab, set
+  `focalLength = 3.896 * K[0] / 848` from the real `camera_info`, and move the camera to the real mount pose
+  (see `LAB_RECORDING.md`); (1.55, 0, 1.15) m pitched 34° is a placeholder.
 - Wrist camera: set its intrinsics from the real D405 `camera_info` (~87° wide) and its mount offset from the gripper CAD.
 - Isaac publishes the wrist image on `/camera/d405/color/image_raw`, the real D405 on `image_rect_raw`; the pipeline
   subscribes to both.
