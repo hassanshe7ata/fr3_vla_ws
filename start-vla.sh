@@ -4,7 +4,7 @@ set -euo pipefail
 # Usage: ./start-vla.sh [mujoco|isaac|real|standalone]     (default: standalone)
 #   The target picks the ROS domain, using ASU-FR3's numbers so both stacks see each other:
 #     mujoco, isaac -> 100 (ASU-FR3 sim)    real -> 101 (ASU-FR3 real arm)    standalone -> 102 (our fake sim only)
-#   ROS_DOMAIN_ID=<n> overrides the number. RMW: cyclone (default, like ASU-FR3) or RMW=fastdds; both sides must use the same.
+#   ROS_DOMAIN_ID=<n> overrides the number. RMW: fastdds (default) or RMW=cyclone; both stacks must use the same (run ASU-FR3 with RMW=fastdds).
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TARGET="${1:-${FR3_TARGET:-standalone}}"
 case "$TARGET" in
@@ -14,13 +14,13 @@ case "$TARGET" in
   *) echo "start-vla.sh: target must be mujoco, isaac, real or standalone (got '$TARGET')" >&2; exit 2 ;;
 esac
 DOMAIN="${ROS_DOMAIN_ID:-$DOMAIN}"
-case "${RMW:-cyclone}" in
+case "${RMW:-fastdds}" in
   cyclone) RMW_ARGS=(-e RMW_IMPLEMENTATION=rmw_cyclonedds_cpp -e CYCLONEDDS_URI=file:///root/cyclone_vla.xml
                      -e ROS_NETWORK_INTERFACE="${ROS_NETWORK_INTERFACE:-lo}") ;;
   fastdds) RMW_ARGS=(-e RMW_IMPLEMENTATION=rmw_fastrtps_cpp -e FASTRTPS_DEFAULT_PROFILES_FILE=/root/fastdds_udp.xml) ;;
   *) echo "start-vla.sh: RMW must be cyclone or fastdds" >&2; exit 2 ;;
 esac
-echo "[start-vla] target=$TARGET  ROS_DOMAIN_ID=$DOMAIN  RMW=${RMW:-cyclone}"
+echo "[start-vla] target=$TARGET  ROS_DOMAIN_ID=$DOMAIN  RMW=${RMW:-fastdds}"
 HF_CACHE_DIR="${HF_CACHE_DIR:-$HOME/docker/vla/hf_cache}"
 mkdir -p "$HF_CACHE_DIR"
 

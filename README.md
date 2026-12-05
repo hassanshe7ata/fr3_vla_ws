@@ -23,7 +23,7 @@ config/realsense/    d435_overhead.yaml, d405_wrist.yaml: versioned camera setti
 scripts/tools/       bench_smolvla.py (latency per GPU / dtype / denoising steps)
 vla_lib/             `vla` CLI (vla help)
 tests/               unit + end-to-end tests (no GPU): `vla test`
-docker/, start-vla.sh, config/cyclone_vla.xml (+ fastdds_udp.xml), isaac_scene/
+docker/, start-vla.sh, config/fastdds_udp.xml (+ cyclone_vla.xml), isaac_scene/
 ```
 
 ## Setup
@@ -33,8 +33,8 @@ docker build -t fr3_vla:jazzy -f docker/Dockerfile .      # RTX 4070 locally or 
 ./start-vla.sh standalone                                 # our fake sim only            ROS_DOMAIN_ID 102
 ./start-vla.sh mujoco                                     # with ASU-FR3 `./fr3 up mujoco` ROS_DOMAIN_ID 100 (also: isaac)
 ./start-vla.sh real                                       # with ASU-FR3 `./fr3 up real`   ROS_DOMAIN_ID 101
-# RMW: CycloneDDS like ASU-FR3 (RMW=fastdds to change; both stacks must match). Same machine: run ASU-FR3 with
-# CYCLONE_CONFIG=cyclone_isaac.xml (unicast over lo, the same settings as config/cyclone_vla.xml).
+# RMW: Fast DDS (default). Both stacks must match: start ASU-FR3 with RMW=fastdds (./fr3 defaults to Cyclone).
+# RMW=cyclone ./start-vla.sh ... uses config/cyclone_vla.xml instead (ASU-FR3 then with CYCLONE_CONFIG=cyclone_isaac.xml).
 mkdir -p ~/.local/bin && ln -sf "$(pwd)/vla_lib/vla" ~/.local/bin/vla   # optional: `vla` from host terminals
 ```
 The Isaac scenes reference `isaac_scene/src/` (robot / gripper USDs, git-ignored) and, in `fr3_moveit_scene.usda`,
