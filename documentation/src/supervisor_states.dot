@@ -1,0 +1,16 @@
+digraph S {
+  rankdir=TB; nodesep=0.9; ranksep=0.9;
+  node [shape=box, style="rounded,filled", fontname="DejaVu Sans", fontsize=14, color="#5b6470"];
+  edge [fontname="DejaVu Sans", fontsize=12, color="#5b6470"];
+  start [shape=circle, label="", width=0.18, style=filled, fillcolor="#333a42"];
+  idle   [label="IDLE\n(arm not driven by the VLA)", fillcolor="#e5e7eb"];
+  active [label="VLA_ACTIVE\n(policy runs, bridge sends goals)", fillcolor="#2563eb", fontcolor="#ffffff"];
+  fault  [label="IDLE + latched fault\n(reason shown in the UI)", fillcolor="#fde2e2", color="#c53030"];
+  start -> idle [label="node start: publish IDLE"];
+  idle -> active [label="ON (operator or external)\nAND readiness() == []"];
+  idle -> idle [label="ON refused: readiness problems\n(external VLA_ACTIVE answered with IDLE)"];
+  active -> idle [label="STOP (button, Space/Esc,\nvla stop, external IDLE)"];
+  active -> fault [label="watchdog() != []\n(stale input, silent policy/bridge,\nrejected chunk)", color="#c53030", fontcolor="#c53030"];
+  fault -> active [label="ON AND readiness() == []\n(clears the fault)"];
+  active -> idle [label="supervisor shutdown\n(SIGINT/SIGTERM)", style=dashed];
+}

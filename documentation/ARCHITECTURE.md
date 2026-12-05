@@ -21,7 +21,7 @@
 | Policy | `scripts/nodes/local_vla_node.py` | latch in a background single-threaded executor; inference in the main thread | snapshot → policy backend → chunk |
 | Bridge | `scripts/nodes/vla_bridge_node.py` | single-threaded | chunk → safe trajectory → CRISP |
 | Recorder | `scripts/nodes/dataset_recorder_node.py` | single-threaded (exact 30 Hz, measured) | lab sessions → raw episodes |
-| Dashboard | `scripts/nodes/camera_web_dashboard.py` | background thread | MJPEG + telemetry on :8080 |
+| Supervisor | `scripts/nodes/supervisor_node.py` (+ `supervisor_ui.html`, rules in `fr3_vla_core/supervision.py`) | single-threaded ROS + HTTP threads | owns `/supervisor/mode`: readiness checks before ON, watchdog stop, UI on :8080 (localhost) |
 | Fake FR3 | `scripts/sim/fake_fr3.py` | multi-threaded (blocking action server) | CRISP-gate-like action server, JTC-like execution, `/joint_states`, VR-teleop emulation |
 | Fake cameras | `scripts/sim/fake_cameras.py` | single-threaded | 848x480 images rendered from the joint state |
 
@@ -50,8 +50,10 @@ data share one meaning. The CRISP gripper adapter uses the same convention (> 0.
 Replaces the previous `Float32MultiArray` with a float32 time-of-day header (broke at midnight, positional).
 
 **Latched topics** (transient-local): `/vla/instruction`, `/supervisor/mode`. The policy and the bridge start in
-`IDLE` and move the arm **only** after an explicit `VLA_ACTIVE` (`vla mode on`). The value lives as long as its
-publisher: a restarted node falls back to `IDLE` (fail-safe).
+`IDLE` and move the arm **only** after an explicit `VLA_ACTIVE`. The supervisor node owns the mode: it publishes
+`VLA_ACTIVE` only when its readiness checks pass, forces `IDLE` on a watchdog fault, and adopts (or refuses) an external
+`vla mode on|off`. The value lives as long as its publisher: a restarted node falls back to `IDLE` (fail-safe).
+Details: `documentation/SUPERVISOR.pdf`.
 
 **Camera roles:** `overhead` (D435) and `wrist` (D405) → dataset features `observation.images.overhead` / `.wrist`.
 The policy node maps cameras to policy inputs **by name**; anything else needs an explicit `--camera-map`.

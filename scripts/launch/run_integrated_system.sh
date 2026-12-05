@@ -128,9 +128,9 @@ fi
 # shellcheck disable=SC2206
 POLICY_ARGS+=(${VLA_POLICY_ARGS:-})
 
-echo "=== rosbridge ws://localhost:9090, camera dashboard http://localhost:8080 ==="
+echo "=== rosbridge ws://localhost:9090, supervisor http://localhost:8080 (vla sup) ==="
 start ros2 launch rosbridge_server rosbridge_websocket_launch.xml >/dev/null 2>&1
-start python3 "$REPO/scripts/nodes/camera_web_dashboard.py" --port 8080
+start python3 "$REPO/scripts/nodes/supervisor_node.py" --port "${VLA_SUPERVISOR_PORT:-8080}"
 echo "=== bridge (--mode $BRIDGE_MODE, --blend-steps $VLA_BLEND_STEPS) ==="
 start python3 "$REPO/scripts/nodes/vla_bridge_node.py" --mode "$BRIDGE_MODE" --blend-steps "$VLA_BLEND_STEPS"
 
@@ -143,7 +143,7 @@ fi
 
 if [ "$POLICY" = smolvla ] && [ -z "${VLA_MODEL_ID:-}" ]; then
     echo "[warning] no policy started: set VLA_MODEL_ID to an FR3 SmolVLA checkpoint (or choose --policy mock)." >&2
-    echo "          Cameras, bridge and dashboard keep running; Ctrl+C to stop." >&2
+    echo "          Cameras, bridge and supervisor keep running; Ctrl+C to stop." >&2
     wait
 else
     echo "=== policy: ${POLICY_ARGS[*]} ==="

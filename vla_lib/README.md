@@ -8,7 +8,8 @@ Run the system
   vla sim [trajectory|stream]            GPU-free closed loop: fake FR3 + fake cameras + mock policy
   vla run-blend|rb [SRC] [MODE]          policy + bridge, seam blending  (SRC: crisp|realsense|sim)
   vla run-rtc|rr   [SRC] [MODE]          policy + bridge, LeRobot RTC    (MODE: trajectory|stream)
-  vla mode on|off                        supervisor gate: the arm moves ONLY while "on" (VLA_ACTIVE)
+  vla sup                                supervisor UI http://localhost:8080: VLA ON / STOP / instruction / health
+  vla mode on|off  |  vla stop           the same gate from a terminal (the supervisor still checks readiness)
   vla instruct "<text>"                  language instruction (latched)
 Observe
   vla inputs|in [--once] | in png [DIR]  cameras, joints, instruction, mode, readiness

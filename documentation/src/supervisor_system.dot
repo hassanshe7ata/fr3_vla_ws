@@ -1,0 +1,44 @@
+digraph G {
+  rankdir=TB; newrank=true; nodesep=0.5; ranksep=0.75;
+  node [shape=box, style="rounded,filled", fontname="DejaVu Sans", fontsize=14, fillcolor="#ffffff", color="#5b6470"];
+  edge [fontname="DejaVu Sans", fontsize=12, color="#5b6470", fontcolor="#333a42"];
+
+  subgraph cluster_op { label="Operator"; fontname="DejaVu Sans Bold"; fontsize=12; style="rounded,filled"; fillcolor="#eef2f7"; color="#c4ccd6";
+    ui  [label="Browser\nhttp://localhost:8080\n(VLA ON / STOP / instruction)"];
+    cli [label="vla CLI\nvla mode on|off · vla stop\nvla instruct"];
+  }
+  subgraph cluster_vla { label="VLA stack (fr3_vla_ws)"; fontname="DejaVu Sans Bold"; fontsize=12; style="rounded,filled"; fillcolor="#eaf3ff"; color="#9db8dd";
+    sup    [label="supervisor_node.py\nowns /supervisor/mode\nreadiness · watchdog · UI", fillcolor="#2563eb", fontcolor="#ffffff", color="#1d4ed8", penwidth=2];
+    policy [label="local_vla_node.py\npolicy (SmolVLA / mock)"];
+    bridge [label="vla_bridge_node.py\ndelay comp · blend · limits"];
+    rec    [label="dataset_recorder_node.py\n(lab recording)"];
+  }
+  subgraph cluster_sens { label="Cameras"; fontname="DejaVu Sans Bold"; fontsize=12; style="rounded,filled"; fillcolor="#f3f0ff"; color="#c3b8ee";
+    cams [label="D435 overhead · D405 wrist\n(or Isaac renderer / fake_cameras)"];
+  }
+  subgraph cluster_crisp { label="ASU-FR3 (CRISP)"; rank=same; fontname="DejaVu Sans Bold"; fontsize=12; style="rounded,filled"; fillcolor="#eefaf2"; color="#a8d8b8";
+    gate  [label="safety_gate\nwhole-path check"];
+    ctrl  [label="CRISP controllers\n(ros2_control 1 kHz)"];
+    plant [label="MuJoCo physics\nor real FR3"];
+  }
+
+  ui  -> sup [label="HTTP: GET /state, /cam/*.jpg\nPOST /api/on|stop|instruction"];
+  cli -> sup [label="/supervisor/mode (external,\nadopted or refused)", style=dashed];
+  sup -> policy [label="/supervisor/mode (latched)\n/vla/instruction (latched)", color="#2563eb", fontcolor="#1d4ed8", penwidth=1.6];
+  sup -> bridge [label="/supervisor/mode (latched)", color="#2563eb", fontcolor="#1d4ed8", penwidth=1.6];
+  cams -> policy [label="/camera/*/color/image_*"];
+  cams -> sup [label="same images\n(health, preview)", style=dashed];
+  policy -> bridge [label="/vla/action_chunk\n(JointTrajectory)"];
+  policy -> sup [label="/vla/metrics", style=dashed];
+  bridge -> sup [label="/vla/bridge_status", style=dashed];
+  rec -> sup [label="/recorder/status", style=dashed];
+  bridge -> gate [label="FollowJointTrajectory\n+ gripper command"];
+  gate -> ctrl -> plant;
+  { rank=same; gate; ctrl; plant; }
+  js [shape=ellipse, style=filled, fillcolor="#fff7e6", color="#b7791f", label="/joint_states\n(arm 1 kHz, fingers 100 Hz)"];
+  plant -> js [constraint=false];
+  js -> bridge; js -> policy; js -> sup [style=dashed];
+  { rank=same; js; bridge; }
+  { rank=same; ui; cli; cams; }
+  { rank=same; policy; rec; }
+}

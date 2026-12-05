@@ -16,7 +16,7 @@ Documentation:
 ```text
 fr3_vla_core/        ROS-free shared logic: config (limits, topics, gripper calibration), motion (delay compensation,
                      blending, safety limiter), episode (raw format, labelling), imaging, policy backends, ros_io
-scripts/nodes/       local_vla_node.py (policy), vla_bridge_node.py (to CRISP), dataset_recorder_node.py, camera_web_dashboard.py
+scripts/nodes/       local_vla_node.py (policy), vla_bridge_node.py (to CRISP), dataset_recorder_node.py, supervisor_node.py (+ supervisor_ui.html)
 scripts/sim/         fake_fr3.py (CRISP-gate-like FR3), fake_cameras.py: GPU-free closed loop; mujoco_viewer.py: 3-D view
 scripts/launch/      run_integrated_system.sh, launch_realsense_cameras.sh, start_realsense.sh (one camera + its config)
 config/realsense/    d435_overhead.yaml, d405_wrist.yaml: versioned camera settings
@@ -46,7 +46,7 @@ an absolute path of the original author's machine: copy those assets in before o
 # 0. No robot, no GPU: the whole loop against a simulated FR3 (also: VLA_HOST=1 vla sim on a host with ROS 2 Jazzy)
 vla sim
 vla instruct "insert the orange peg into the blue hole"
-vla mode on        # the arm moves only while the supervisor is VLA_ACTIVE
+vla sup            # supervisor UI http://localhost:8080: VLA ON / STOP (Space) / health; or: vla mode on
 vla chunks         # chunks, latency, bridge decisions;   vla mode off  stops the arm
 # see it in 3-D: ASU-FR3's MuJoCo arm mirrors /joint_states (no physics), the bridge target as a blue ghost
 python3 -m venv --system-site-packages .venv-mujoco && .venv-mujoco/bin/pip install mujoco==3.2.6   # once
@@ -69,4 +69,4 @@ vla test
 
 `lerobot/smolvla_base` is **not** an FR3 policy (SO-100 arm, 6-D state/action); the policy node refuses it unless
 `--allow-dim-mismatch`, and then nothing is executed. Fine-tune on FR3 data recorded here first.
-Dashboard: http://localhost:8080 · rosbridge: ws://localhost:9090 · Rerun (`vla vd`): http://localhost:9091
+Supervisor: http://localhost:8080 (`vla sup`) · rosbridge: ws://localhost:9090 · Rerun (`vla vd`): http://localhost:9091

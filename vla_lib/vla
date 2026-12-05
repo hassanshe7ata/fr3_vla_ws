@@ -32,7 +32,8 @@ Run the system
   vla run-rtc|rr   [PRESET] [MODE] [OPTS] policy + bridge, LeRobot RTC    (MODE: trajectory|stream)
       OPTS choose each piece: --robot crisp|fake  --cameras realsense|fake|external  --policy smolvla|mock
       e.g. vla rb --robot crisp --cameras realsense --policy mock   (missing devices are warnings, not errors)
-  vla mode on|off                        supervisor gate: the arm moves ONLY while "on" (VLA_ACTIVE)
+  vla sup                                open the supervisor UI (http://localhost:8080): ON / STOP / instruction / health
+  vla mode on|off   |  vla stop          the same gate from a terminal (the supervisor still applies its checks)
   vla instruct "<text>"                  language instruction (latched)
 Observe
   vla inputs|in [--once] | in png [DIR]  cameras, joints, instruction, mode, readiness
@@ -142,6 +143,14 @@ case "$cmd" in
     ;;
   mode)
     run_py "set_mode.py" "$@"
+    ;;
+  stop)
+    run_py "set_mode.py" off
+    ;;
+  sup|supervisor)
+    url="http://localhost:${VLA_SUPERVISOR_PORT:-8080}"
+    echo "VLA supervisor: $url   (started by vla sim / vla rb / vla rr)"
+    command -v xdg-open >/dev/null 2>&1 && [ -n "${DISPLAY:-}" ] && { xdg-open "$url" >/dev/null 2>&1 & }
     ;;
   cam-tune)
     run_py "../../scripts/tools/tune_cameras.py" "$@"

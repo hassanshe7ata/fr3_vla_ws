@@ -17,7 +17,7 @@ fi
 echo "=== 0. Cleaning up any leftover RealSense nodes & disabling USB autosuspend ==="
 pkill -9 -f realsense2_camera_node 2>/dev/null || true
 pkill -9 -f "rs_launch.py" 2>/dev/null || true
-pkill -9 -f camera_web_dashboard.py 2>/dev/null || true
+pkill -9 -f "supervisor_node.py --view-only" 2>/dev/null || true
 pkill -9 -f rosbridge_websocket 2>/dev/null || true
 sleep 1
 
@@ -35,15 +35,15 @@ rs-enumerate-devices -s
 
 cleanup() {
     echo ""
-    echo "[Shutdown] Stopping RealSense camera nodes & web dashboard..."
+    echo "[Shutdown] Stopping RealSense camera nodes & camera view..."
     pkill -INT -f realsense2_camera_node 2>/dev/null || true
     pkill -INT -f "rs_launch.py" 2>/dev/null || true
-    pkill -INT -f camera_web_dashboard.py 2>/dev/null || true
+    pkill -INT -f "supervisor_node.py --view-only" 2>/dev/null || true
     pkill -INT -f rosbridge_websocket 2>/dev/null || true
     sleep 1
     pkill -9 -f realsense2_camera_node 2>/dev/null || true
     pkill -9 -f "rs_launch.py" 2>/dev/null || true
-    pkill -9 -f camera_web_dashboard.py 2>/dev/null || true
+    pkill -9 -f "supervisor_node.py --view-only" 2>/dev/null || true
     pkill -9 -f rosbridge_websocket 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM
@@ -95,14 +95,14 @@ sys.exit(0 if len(got) == 2 else 1)
     exit 0
 fi
 
-echo "=== 4. Starting rosbridge_websocket (ws://localhost:9090) & Live Web Dashboard (http://localhost:8080) ==="
+echo "=== 4. Starting rosbridge_websocket (ws://localhost:9090) & camera view (http://localhost:8081, view-only supervisor) ==="
 sleep 3
 ros2 launch rosbridge_server rosbridge_websocket_launch.xml >/dev/null 2>&1 &
-python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/scripts/nodes/camera_web_dashboard.py" --port 8080 &
+python3 "$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/scripts/nodes/supervisor_node.py" --view-only --port 8081 &
 
 echo "=================================================================="
 echo " Both RealSense cameras are running!"
-echo " -> Open Live Camera Dashboard: http://localhost:8080"
+echo " -> Camera view (view-only supervisor): http://localhost:8081"
 echo " -> Rosbridge WebSocket active: ws://localhost:9090"
 echo " Press Ctrl+C to stop."
 echo "=================================================================="

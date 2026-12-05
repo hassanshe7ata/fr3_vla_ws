@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VLA Supervisor</title>
+<style>
+  :root { --bg:#f5f6f8; --card:#fff; --fg:#1d232b; --muted:#68717d; --line:#dde1e6;
+          --ok:#1f8a4c; --warn:#b7791f; --bad:#c53030; --active:#2563eb; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14171c; --card:#1d2128; --fg:#e7eaee; --muted:#9aa3ad; --line:#2d333c;
+            --ok:#3fb36f; --warn:#d69e2e; --bad:#f56565; --active:#60a5fa; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 system-ui, sans-serif; }
+  header { display:flex; flex-wrap:wrap; gap:12px; align-items:center; padding:12px 16px; background:var(--card);
+           border-bottom:1px solid var(--line); position:sticky; top:0; z-index:1; }
+  h1 { font-size:16px; margin:0 8px 0 0; }
+  .badge { padding:6px 12px; border-radius:6px; font-weight:700; letter-spacing:.03em; }
+  .IDLE { background:var(--line); } .VLA_ACTIVE { background:var(--active); color:#fff; }
+  button { font:inherit; font-weight:700; border:0; border-radius:8px; padding:10px 18px; cursor:pointer; }
+  #stop { background:var(--bad); color:#fff; font-size:18px; padding:12px 28px; }
+  #on { background:var(--ok); color:#fff; } #on:disabled { opacity:.4; cursor:not-allowed; }
+  main { display:grid; gap:12px; padding:12px 16px; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px; min-width:0; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin:0 0 8px; }
+  table { width:100%; border-collapse:collapse; } td { padding:3px 4px; border-bottom:1px solid var(--line); }
+  td:last-child { text-align:right; font-variant-numeric:tabular-nums; }
+  .ok { color:var(--ok); } .warn { color:var(--warn); } .bad { color:var(--bad); }
+  .cams { display:grid; gap:8px; grid-template-columns:1fr 1fr; }
+  .cams img { width:100%; aspect-ratio:16/9; object-fit:contain; background:#000; border-radius:6px; }
+  .fault { display:none; background:var(--bad); color:#fff; padding:8px 16px; font-weight:600; }
+  ul { margin:0; padding-left:18px; } #events { font:12px/1.5 ui-monospace, monospace; max-height:240px; overflow:auto; }
+  .row { display:flex; gap:8px; } input { flex:1; min-width:0; font:inherit; padding:8px; border-radius:6px;
+          border:1px solid var(--line); background:var(--bg); color:var(--fg); }
+  .muted { color:var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>VLA Supervisor</h1>
+  <span id="mode" class="badge IDLE">IDLE</span>
+  <button id="stop" title="Space or Esc">STOP</button>
+  <button id="on" disabled>VLA ON</button>
+  <span id="activefor" class="muted"></span>
+</header>
+<div id="fault" class="fault"></div>
+<main>
+  <section>
+    <h2>Instruction</h2>
+    <div class="row"><input id="instr" placeholder="e.g. insert the orange peg into the blue hole"><button id="send">Send</button></div>
+    <p class="muted" id="curinstr">current: none</p>
+    <h2>Readiness for VLA ON</h2>
+    <ul id="ready"></ul>
+  </section>
+  <section>
+    <h2>Cameras (what the policy sees)</h2>
+    <div class="cams"><img id="cam_overhead" alt="overhead camera"><img id="cam_wrist" alt="wrist camera"></div>
+  </section>
+  <section>
+    <h2>Health</h2>
+    <table id="health"></table>
+  </section>
+  <section>
+    <h2>Policy and bridge</h2>
+    <table id="pipeline"></table>
+  </section>
+  <section>
+    <h2>Arm (deg) and gripper</h2>
+    <table id="arm"></table>
+  </section>
+  <section>
+    <h2>Events</h2>
+    <div id="events"></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const post = (path, body) => fetch(path, {method: "POST", headers: {"X-VLA-Supervisor": "1", "Content-Type": "application/json"},
+                                          body: JSON.stringify(body || {})}).then(r => r.json());
+const age = (a, lim) => a == null ? '<span class="bad">none</span>'
+  : `<span class="${a > lim ? 'bad' : 'ok'}">${(a * 1000).toFixed(0)} ms</span>`;
+const rows = (el, pairs) => { el.innerHTML = pairs.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join(""); };
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+
+$("stop").onclick = () => post("/api/stop");
+$("on").onclick = () => post("/api/on");
+$("send").onclick = () => { if ($("instr").value.trim()) post("/api/instruction", {text: $("instr").value}); };
+$("instr").addEventListener("keydown", e => { if (e.key === "Enter") $("send").click(); });
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT") { if (e.key === "Escape") post("/api/stop"); return; }
+  if (e.key === " " || e.key === "Escape") { e.preventDefault(); post("/api/stop"); }
+});
+
+async function refresh() {
+  let s;
+  try { s = await (await fetch("/state")).json(); }
+  catch (e) { $("fault").style.display = "block"; $("fault").textContent = "supervisor node not reachable"; return; }
+  $("mode").textContent = s.mode; $("mode").className = "badge " + s.mode;
+  $("activefor").textContent = s.active_for != null ? `active ${s.active_for} s` : "";
+  $("fault").style.display = s.fault ? "block" : "none";
+  $("fault").textContent = s.fault ? "Stopped by the watchdog: " + s.fault + "  (press VLA ON to resume once ready)" : "";
+  $("on").disabled = s.mode === "VLA_ACTIVE" || s.ready_problems.length > 0;
+  if (s.view_only) { $("on").style.display = $("stop").style.display = $("send").style.display = "none";
+                     $("activefor").textContent = "view only: control the arm from the stack's supervisor (vla sup)"; }
+  $("ready").innerHTML = s.ready_problems.length ? s.ready_problems.map(p => `<li class="bad">${esc(p)}</li>`).join("")
+                                                 : '<li class="ok">all checks pass</li>';
+  $("curinstr").textContent = "current: " + (s.instruction || "none");
+  const h = s.health;
+  rows($("health"), [["arm joint states", age(h.joint_age, 0.5)],
+    ...Object.entries(h.camera_ages).map(([r, a]) => [r + " camera", age(a, 1.0)]),
+    ["bridge status", age(h.bridge_age, 2.0)],
+    ["policy node", h.policy_nodes ? '<span class="ok">running</span>' : '<span class="bad">not found</span>'],
+    ["bridge node", h.bridge_nodes ? '<span class="ok">running</span>' : '<span class="bad">not found</span>']]);
+  const m = s.metrics || {}, b = s.bridge || {};
+  rows($("pipeline"), [["last chunk", m.chunk != null ? `#${m.chunk} (${s.chunk_age} s ago)` : "none"],
+    ["inference", m.inference_ms != null ? m.inference_ms + " ms" : "-"],
+    ["observation -> publish", m.obs_to_publish_ms != null ? m.obs_to_publish_ms + " ms" : "-"],
+    ["bridge mode", b.mode || "-"], ["dispatched", b.dispatched ?? "-"], ["stale", b.stale ?? "-"],
+    ["rejected / malformed", `${b.rejected ?? "-"} / ${b.malformed ?? "-"}`], ["refused by gate", b.refused_by_gate ?? "-"],
+    ["clamped / rate limited", `${b.clamped ?? "-"} / ${b.rate_limited ?? "-"}`],
+    ["last bridge reason", esc(b.last_reason || "-")],
+    ["recorder", s.recorder && Object.keys(s.recorder).length ? esc(s.recorder.state || JSON.stringify(s.recorder).slice(0, 60)) : "not running"]]);
+  rows($("arm"), s.q_deg ? [...s.q_deg.map((v, i) => ["joint " + (i + 1), v.toFixed(1)]), ["gripper (0 closed, 1 open)", s.gripper ?? "-"]]
+                         : [["arm", '<span class="bad">no joint states</span>']]);
+  $("events").innerHTML = s.events.map(esc).join("<br>");
+}
+function refreshCams() {
+  for (const r of ["overhead", "wrist"]) {
+    const img = new Image();
+    img.onload = () => { $("cam_" + r).src = img.src; };
+    img.src = `/cam/${r}.jpg?t=${Date.now()}`;
+  }
+}
+setInterval(refresh, 300); setInterval(refreshCams, 200); refresh(); refreshCams();
+</script>
+</body>
+</html>

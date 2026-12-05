@@ -1,0 +1,21 @@
+digraph T {
+  rankdir=LR; nodesep=0.3; ranksep=0.8; compound=true;
+  node [shape=box, style="rounded,filled", fontname="DejaVu Sans", fontsize=13, fillcolor="#ffffff", color="#5b6470"];
+  edge [fontname="DejaVu Sans", fontsize=12, color="#5b6470"];
+  subgraph cluster_ros { label="ROS executor thread (SingleThreadedExecutor)"; fontname="DejaVu Sans Bold"; style="rounded,filled"; fillcolor="#eaf3ff"; color="#9db8dd";
+    cb_img [label="_on_image (latch)\ncamera images"]; cb_js [label="JointStateCache.update\n/joint_states"];
+    cb_mode [label="_on_mode\n/supervisor/mode"]; cb_misc [label="_on_bridge · _on_metrics\n_on_recorder"]; tick [label="_tick @ 10 Hz\nwatchdog()"];
+  }
+  subgraph cluster_http { label="HTTP threads (ThreadingHTTPServer, 127.0.0.1)"; fontname="DejaVu Sans Bold"; style="rounded,filled"; fillcolor="#f3f0ff"; color="#c3b8ee";
+    get [label="GET /state · /cam/<role>.jpg"]; post [label="POST /api/on · /api/stop\n/api/instruction\n(needs X-VLA-Supervisor: 1)"];
+  }
+  subgraph cluster_main { label="Main thread"; fontname="DejaVu Sans Bold"; style="rounded,filled"; fillcolor="#eefaf2"; color="#a8d8b8";
+    mainth [label="waits for SIGINT/SIGTERM\nthen request_stop() + 0.5 s"];
+  }
+  state [shape=cylinder, label="shared state\nlatch: images, joints, mode, instruction (self._lock)\nsupervisor: cmd, fault, active_since, bridge, metrics,\nevents (self.lock, re-entrant)", fillcolor="#fff7e6", color="#b7791f"];
+  pub [shape=box, label="publishers (latched)\n/supervisor/mode · /vla/instruction", fillcolor="#2563eb", fontcolor="#ffffff"];
+  cb_img -> state; cb_js -> state; cb_mode -> state; cb_misc -> state;
+  tick -> state [dir=both]; get -> state; post -> state [dir=both];
+  tick -> pub [label="request_stop(fault)"]; post -> pub [label="request_on / request_stop\nset_instruction"]; cb_mode -> pub [label="adopt / refuse"];
+  mainth -> pub [label="IDLE on exit"];
+}

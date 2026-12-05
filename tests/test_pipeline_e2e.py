@@ -18,6 +18,8 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 
 import numpy as np
 import pytest
@@ -45,6 +47,7 @@ CAMS = os.path.join(REPO, "scripts/sim/fake_cameras.py")
 VLA = os.path.join(REPO, "scripts/nodes/local_vla_node.py")
 BRIDGE = os.path.join(REPO, "scripts/nodes/vla_bridge_node.py")
 RECORDER = os.path.join(REPO, "scripts/nodes/dataset_recorder_node.py")
+SUPERVISOR = os.path.join(REPO, "scripts/nodes/supervisor_node.py")
 
 
 class Probe(Node):
@@ -256,3 +259,50 @@ def test_recorder_session_produces_valid_labelled_episodes(procs, probe, tmp_pat
     r = subprocess.run([PY, os.path.join(REPO, "vla_lib/commands/convert_dataset.py"), "--raw-dir", str(out), "--dry-run"],
                        capture_output=True, text=True)
     assert r.returncode == 0 and "[ok]" in r.stdout, r.stdout + r.stderr
+
+
+def test_supervisor_gates_on_and_stops_on_camera_loss(procs, probe, tmp_path):
+    """The supervisor node over its HTTP API: ON only when ready, watchdog stop on camera loss, external ON refused."""
+    port = random.randint(18000, 18999)
+    base = f"http://127.0.0.1:{port}"
+
+    def post(path, body=None, header=True):
+        req = urllib.request.Request(base + path, data=json.dumps(body or {}).encode(), method="POST",
+                                     headers={"X-VLA-Supervisor": "1"} if header else {})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return json.loads(r.read())
+
+    def state():
+        try:
+            with urllib.request.urlopen(base + "/state", timeout=5) as r:
+                return json.loads(r.read())
+        except (urllib.error.URLError, ConnectionError):
+            return None
+
+    run_stack(procs, probe, cam_args=("--drop-after", "18"))
+    procs("sup", SUPERVISOR, "--port", str(port))
+    wait_for(lambda: state() is not None, 15, "supervisor UI not up\n" + logs(tmp_path))
+    wait_for(lambda: state()["ready_problems"] == [], 15, f"never ready: {state()}")
+    assert state()["mode"] == "IDLE" and probe.fake.get("goals", 0) == 0
+    with pytest.raises(urllib.error.HTTPError):
+        post("/api/on", header=False)  # a cross-site form post cannot arm the robot
+    assert state()["mode"] == "IDLE"
+
+    assert post("/api/on")["ok"]
+    wait_for(lambda: probe.bridge.get("dispatched", 0) >= 5, 12, "no chunks after ON\n" + logs(tmp_path))
+    assert state()["mode"] == "VLA_ACTIVE"
+
+    wait_for(lambda: (state() or {}).get("fault"), 25, "watchdog did not stop on camera loss\n" + logs(tmp_path))
+    s = state()
+    assert s["mode"] == "IDLE" and "camera" in s["fault"], s
+    time.sleep(2.5)  # the last trajectory has run out
+    goals = probe.fake["goals"]
+    time.sleep(1.0)
+    assert probe.fake["goals"] == goals and float(np.max(probe.last_dq)) < 1e-3, "arm still driven after the fault"
+
+    r = post("/api/on")
+    assert not r["ok"] and any("camera" in p for p in r["problems"]), r
+    probe.set_mode("VLA_ACTIVE")  # an external `vla mode on` while not ready
+    time.sleep(1.5)
+    s = state()
+    assert s["mode"] == "IDLE" and any("ON refused (external" in e for e in s["events"]), s["events"]
