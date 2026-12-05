@@ -327,6 +327,7 @@ def test_episode_must_start_at_ready_pose_and_vla_home_gets_there(procs, probe, 
     wait_for(lambda: "ready pose" in probe.rec.get("last_refusal", ""), 5, f"not refused: {probe.rec}")
     assert probe.rec["state"] == "idle"
 
+    probe.reset_peak()
     r = subprocess.run([PY, os.path.join(REPO, "vla_lib/commands/go_home.py"), "--speed", "0.25"],
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stdout + r.stderr

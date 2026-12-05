@@ -9,6 +9,8 @@ Documentation:
 - [documentation/LAB_RECORDING.md](documentation/LAB_RECORDING.md): lab protocol, **environment camera placement**, checklists
 - [documentation/CAMERAS.md](documentation/CAMERAS.md): RealSense SDK configuration, before/after, lab tuning steps
 - [documentation/GPU_TRAINING_AND_GAZEBO.md](documentation/GPU_TRAINING_AND_GAZEBO.md): RTX 4070 / AWS, fine-tuning from an FR3 checkpoint, Gazebo plan
+- [documentation/SUPERVISOR.pdf](documentation/SUPERVISOR.pdf): supervisor node: design, system diagram, code walkthrough
+- [documentation/AWS_TESTING.md](documentation/AWS_TESTING.md): test runbook on AWS (alone, against ASU-FR3's MuJoCo stack, real policy)
 - [documentation/REVIEW.md](documentation/REVIEW.md): the design review behind this version
 
 ## Layout
@@ -63,7 +65,7 @@ vla instruct "..." && vla mode on
 vla rec --setup real_lab           # session; then: vla rec start "<task>" | stop | fail | discard
 vla convert --dry-run && vla convert
 
-# tests (no GPU, ~80 s)
+# tests (no GPU, ~2.5 min)
 vla test
 ```
 

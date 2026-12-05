@@ -196,6 +196,10 @@ class FakeFR3(Node):
     # ------------------------------------------------------------------ physics
     def step(self):
         now = time.time()
+        # integrate over the real elapsed time (capped): with a fixed dt, a CPU-starved timer made the arm fall behind its
+        # wall-clock reference and report saturated (vmax) speeds that no command asked for
+        h = min(max(now - getattr(self, "_t_last", now - self.dt), 0.0), 0.05)
+        self._t_last = now
         with self.lock:
             if self.teleop:
                 s = now - self.t0
@@ -206,13 +210,14 @@ class FakeFR3(Node):
                     ref = self.stream_target if self.stream_target is not None else self.q
             dq = (ref - self.q) / self.tau
             dq = np.clip(dq, -JOINT_VMAX, JOINT_VMAX)
-            self.q = self.q + dq * self.dt
+            dq = dq * min(1.0, self.tau / max(h, 1e-6))   # an explicit Euler step never overshoots the reference
+            self.q = self.q + dq * h
             self.dq = dq
             frac = float(np.max(np.abs(dq) / JOINT_VMAX))
             self.stats["peak_speed_fraction"] = max(self.stats["peak_speed_fraction"], frac)
             if np.any((self.q < JOINT_LOWER) | (self.q > JOINT_UPPER)):
                 self.stats["range_violations"] += 1
-            self.finger += float(np.clip(self.finger_target - self.finger, -0.05 * self.dt, 0.05 * self.dt))
+            self.finger += float(np.clip(self.finger_target - self.finger, -0.05 * h, 0.05 * h))
             q, f = self.q.copy(), self.finger
         js = JointState()
         js.header.stamp = s_to_stamp(now)
