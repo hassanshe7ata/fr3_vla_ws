@@ -120,7 +120,9 @@ async function refresh() {
     ["clamped / rate limited", `${b.clamped ?? "-"} / ${b.rate_limited ?? "-"}`],
     ["last bridge reason", esc(b.last_reason || "-")],
     ["recorder", s.recorder && Object.keys(s.recorder).length ? esc(s.recorder.state || JSON.stringify(s.recorder).slice(0, 60)) : "not running"]]);
-  rows($("arm"), s.q_deg ? [...s.q_deg.map((v, i) => ["joint " + (i + 1), v.toFixed(1)]), ["gripper (0 closed, 1 open)", s.gripper ?? "-"]]
+  rows($("arm"), s.q_deg ? [...s.q_deg.map((v, i) => ["joint " + (i + 1), v.toFixed(1)]), ["gripper (0 closed, 1 open)", s.gripper ?? "-"],
+                               ["ready pose", s.ready_dev == null ? "-" : s.ready_dev <= 0.05 ? '<span class="ok">at ready</span>'
+                                 : `<span class="warn">${s.ready_dev.toFixed(2)} rad away (vla home)</span>`]]
                          : [["arm", '<span class="bad">no joint states</span>']]);
   $("events").innerHTML = s.events.map(esc).join("<br>");
 }

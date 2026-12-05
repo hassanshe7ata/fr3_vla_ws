@@ -34,7 +34,7 @@ from rclpy.executors import ExternalShutdownException, MultiThreadedExecutor  # 
 from rclpy.node import Node  # noqa: E402
 from rclpy.qos import qos_profile_action_status_default, qos_profile_sensor_data  # noqa: E402
 from action_msgs.msg import GoalStatus, GoalStatusArray  # noqa: E402
-from control_msgs.action import FollowJointTrajectory  # noqa: E402
+from control_msgs.action import FollowJointTrajectory, GripperCommand  # noqa: E402
 from sensor_msgs.msg import JointState  # noqa: E402
 from std_msgs.msg import Float64MultiArray, String  # noqa: E402
 
@@ -70,6 +70,9 @@ class FakeFR3(Node):
         self.create_subscription(Float64MultiArray, "/gripper/gripper_position_controller/commands", self.on_gripper, 10)
         ActionServer(self, FollowJointTrajectory, "/safety_gate/follow_joint_trajectory", self.execute,
                      goal_callback=self.on_goal, cancel_callback=lambda _: CancelResponse.ACCEPT, callback_group=cb)
+        # franka_gripper's control_msgs interface (real hand and ASU-FR3's MuJoCo hand): position = half the width
+        ActionServer(self, GripperCommand, "/franka_gripper/gripper_action", self.execute_gripper,
+                     cancel_callback=lambda _: CancelResponse.ACCEPT, callback_group=cb)
         self.create_timer(self.dt, self.step, callback_group=cb)
         self.create_timer(0.5, lambda: self.stats_pub.publish(String(data=json.dumps(self.stats))))
         if teleop:
@@ -166,6 +169,17 @@ class FakeFR3(Node):
         with self.lock:
             q = np.clip(q, self.q - GATE_LEAD, self.q + GATE_LEAD)  # the gate's joint lead limit
             self.stream_target, self.traj, self.goal_id = q, None, None
+
+    def execute_gripper(self, gh):
+        target = float(np.clip(gh.request.command.position, CAL.closed, CAL.open))
+        with self.lock:
+            self.finger_target = target
+        t0 = time.time()
+        while rclpy.ok() and abs(self.finger - target) > 1e-4 and time.time() - t0 < 5.0:
+            time.sleep(0.02)
+        res = GripperCommand.Result(position=float(self.finger), reached_goal=abs(self.finger - target) <= 1e-4)
+        gh.succeed() if res.reached_goal else gh.abort()
+        return res
 
     def on_gripper(self, msg):
         if msg.data:

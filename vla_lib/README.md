@@ -10,6 +10,7 @@ Run the system
   vla run-rtc|rr   [SRC] [MODE]          policy + bridge, LeRobot RTC    (MODE: trajectory|stream)
   vla sup                                supervisor UI http://localhost:8080: VLA ON / STOP / instruction / health
   vla mode on|off  |  vla stop           the same gate from a terminal (the supervisor still checks readiness)
+  vla home [--dry-run] [--speed 0.2]     arm to the VLA ready pose through the safety gate, gripper open 0.06 m
   vla instruct "<text>"                  language instruction (latched)
 Observe
   vla inputs|in [--once] | in png [DIR]  cameras, joints, instruction, mode, readiness

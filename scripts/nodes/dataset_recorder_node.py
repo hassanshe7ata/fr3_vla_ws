@@ -36,7 +36,7 @@ from sensor_msgs.msg import CameraInfo, JointState  # noqa: E402
 from std_msgs.msg import Float64MultiArray, String  # noqa: E402
 
 from fr3_vla_core.config import (CAMERA_INFO_TOPICS, CAMERA_ROLES, CAMERA_TOPICS, DEFAULT_RECORD_HW, F_EXEC_HZ, FINGER_JOINT_NAMES,  # noqa: E402
-                                 GRIPPER_CALIBRATIONS, TOPIC_CRISP_GRIPPER, TOPIC_RECORDER_CONTROL,
+                                 GRIPPER_CALIBRATIONS, READY_Q, TOPIC_CRISP_GRIPPER, TOPIC_RECORDER_CONTROL,
                                  TOPIC_RECORDER_STATUS, TOPIC_TARGET_POSE_SAFE)
 from fr3_vla_core.episode import write_raw_episode  # noqa: E402
 from fr3_vla_core.ros_io import ObservationLatch, wall_now  # noqa: E402
@@ -64,7 +64,8 @@ def git_rev() -> str:
 
 class DatasetRecorder(ObservationLatch):
     def __init__(self, out_dir, fps=F_EXEC_HZ, image_hw=DEFAULT_RECORD_HW, max_seconds=180.0, setup="unknown",
-                 operator="", gripper_calibration=None, franka_gripper_ns="/franka_gripper"):
+                 operator="", gripper_calibration=None, franka_gripper_ns="/franka_gripper", ready_check="refuse",
+                 ready_tol=0.05):
         # A frame is dropped only if an input is really dead: a gap breaks the fixed-fps timeline, while a slightly
         # old image is recorded with its age (img_age) and flagged by `vla convert`.
         super().__init__("dataset_recorder", max_image_age=0.5, max_state_age=0.1,
@@ -75,6 +76,9 @@ class DatasetRecorder(ObservationLatch):
         self.max_frames = int(max_seconds * fps)
         self.setup = setup
         self.operator = operator
+        # every episode starts at the VLA ready pose (READY_Q): refuse | warn | off
+        self.ready_check, self.ready_tol = ready_check, ready_tol
+        self.start_dev, self.last_refusal = float("nan"), ""
         os.makedirs(out_dir, exist_ok=True)
 
         self.rec_lock = threading.Lock()
@@ -167,6 +171,17 @@ class DatasetRecorder(ObservationLatch):
             if not task:
                 self.get_logger().error("no task: use `vla rec start \"<task>\"` or `vla instruct` first")
                 return
+            q, _, _, _ = self.joints.get()
+            dev = float("nan") if q is None else float(np.max(np.abs(q - READY_Q)))
+            if self.ready_check != "off" and not dev <= self.ready_tol:  # also catches NaN (no joint state)
+                msg = (f"arm not at the ready pose (largest joint deviation {dev:.3f} rad > {self.ready_tol}): "
+                       f"run `vla home` first")
+                if self.ready_check == "refuse":
+                    self.get_logger().error("episode NOT started: " + msg)
+                    self.last_refusal = msg
+                    return
+                self.get_logger().warn(msg)
+            self.start_dev, self.last_refusal = dev, ""
             self.task = task
             self.frames = {k: [] for k in ("t", "overhead", "wrist", "q_arm", "gripper_meas", "gripper_cmd", "img_age", "target_pose")}
             self.dropped, self.last_drop_reason = 0, ""
@@ -218,7 +233,9 @@ class DatasetRecorder(ObservationLatch):
                     image_hw=list(self.image_hw), camera_topics=CAMERA_TOPICS, dropped_frames=self.dropped,
                     last_drop_reason=self.last_drop_reason, t_start=self.t_start, git_rev=git_rev(),
                     gripper_cmd_source=self.grip_cmd_src or "none", camera_info=dict(self.camera_info),
-                    camera_config_sha256=camera_config_hashes())
+                    camera_config_sha256=camera_config_hashes(),
+                    start_deviation_from_ready_rad=None if np.isnan(self.start_dev) else round(self.start_dev, 4),
+                    ready_q=[float(v) for v in READY_Q])
         th = threading.Thread(target=self._save, args=(frames, meta), daemon=False)
         self.save_threads.append(th)
         th.start()
@@ -252,7 +269,7 @@ class DatasetRecorder(ObservationLatch):
             st = dict(state=self.state, task=self.task if self.state == "recording" else "", frames=n,
                       seconds=round(n / self.fps, 1), dropped=self.dropped, last_drop_reason=self.last_drop_reason,
                       saved_this_session=self.saved, saving=self.saving, last_saved=self.last_saved,
-                      gripper_cmd_source=self.grip_cmd_src)
+                      gripper_cmd_source=self.grip_cmd_src, last_refusal=self.last_refusal)
         m = String()
         m.data = json.dumps(st)
         self.status_pub.publish(m)
@@ -267,14 +284,22 @@ def main(argv=None):
     p.add_argument("--setup", default=os.environ.get("FR3_SETUP", "unknown"), help="e.g. real_lab, isaac")
     p.add_argument("--operator", default=os.environ.get("FR3_OPERATOR", ""))
     p.add_argument("--gripper-calibration", default=None, choices=[None, *GRIPPER_CALIBRATIONS])
-    p.add_argument("--start", default=None, help="start an episode immediately with this task (scripts/tests)")
+    p.add_argument("--start", default=None, help="start an episode as soon as joint states arrive, with this task (scripts/tests)")
+    p.add_argument("--ready-check", choices=("refuse", "warn", "off"), default="refuse",
+                   help="an episode must start at the ready pose READY_Q (vla home): refuse (default), warn, off")
+    p.add_argument("--ready-tol", type=float, default=0.05, help="rad, largest joint deviation still counted as 'at ready'")
     args, ros_args = p.parse_known_args(argv)
     w, h = (int(x) for x in args.image_size.lower().split("x"))
 
     rclpy.init(args=ros_args)
-    rec = DatasetRecorder(args.out_dir, args.fps, (h, w), args.max_seconds, args.setup, args.operator, args.gripper_calibration)
-    if args.start:
-        rec.start(args.start)
+    rec = DatasetRecorder(args.out_dir, args.fps, (h, w), args.max_seconds, args.setup, args.operator, args.gripper_calibration,
+                          ready_check=args.ready_check, ready_tol=args.ready_tol)
+    if args.start:  # once, after the first arm joint state (the ready check needs it)
+        def _auto_start():
+            if rec.joints.get()[0] is not None:
+                timer.cancel()
+                rec.start(args.start)
+        timer = rec.create_timer(0.2, _auto_start)
     ex = SingleThreadedExecutor()  # measured: exact 30 Hz cadence; the multi-threaded one jittered up to 0.5 s
     ex.add_node(rec)
     try:

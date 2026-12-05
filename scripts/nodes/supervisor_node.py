@@ -27,7 +27,7 @@ import rclpy
 from std_msgs.msg import Float32MultiArray, String
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
-from fr3_vla_core.config import (ACTIVE_MODES, CAMERA_TOPICS, TOPIC_ACTION_CHUNK, TOPIC_BRIDGE_STATUS,  # noqa: E402
+from fr3_vla_core.config import (ACTIVE_MODES, CAMERA_TOPICS, READY_Q, TOPIC_ACTION_CHUNK, TOPIC_BRIDGE_STATUS,  # noqa: E402
                                  TOPIC_INSTRUCTION, TOPIC_METRICS, TOPIC_RECORDER_STATUS, TOPIC_SUPERVISOR)
 from fr3_vla_core.imaging import imgmsg_to_rgb  # noqa: E402
 from fr3_vla_core.ros_io import LATCHED_QOS, ObservationLatch, spin_in_background, wall_now  # noqa: E402
@@ -198,6 +198,7 @@ class Supervisor(ObservationLatch):
                 "instruction": h.instruction,
                 "q_deg": None if q is None else [round(float(np.degrees(v)), 1) for v in q],
                 "gripper": None if g is None else round(float(g), 2),
+                "ready_dev": None if q is None else round(float(np.max(np.abs(q - READY_Q))), 3),
                 "metrics": None if m is None else {"chunk": int(m[0]), "obs_age_ms": round(m[1]), "inference_ms": round(m[2]),
                                                    "obs_to_publish_ms": round(m[3]), "len": int(m[4])},
                 "chunk_age": None if self.t_chunk is None else round(wall_now() - self.t_chunk, 1),

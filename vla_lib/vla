@@ -34,6 +34,7 @@ Run the system
       e.g. vla rb --robot crisp --cameras realsense --policy mock   (missing devices are warnings, not errors)
   vla sup                                open the supervisor UI (http://localhost:8080): ON / STOP / instruction / health
   vla mode on|off   |  vla stop          the same gate from a terminal (the supervisor still applies its checks)
+  vla home [--dry-run]                   arm to the VLA ready pose (through the safety gate), gripper open 0.06 m
   vla instruct "<text>"                  language instruction (latched)
 Observe
   vla inputs|in [--once] | in png [DIR]  cameras, joints, instruction, mode, readiness
@@ -146,6 +147,9 @@ case "$cmd" in
     ;;
   stop)
     run_py "set_mode.py" off
+    ;;
+  home)
+    run_py "go_home.py" "$@"
     ;;
   sup|supervisor)
     url="http://localhost:${VLA_SUPERVISOR_PORT:-8080}"

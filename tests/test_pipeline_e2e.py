@@ -38,7 +38,7 @@ from sensor_msgs.msg import JointState  # noqa: E402
 from std_msgs.msg import Float32MultiArray, String  # noqa: E402
 
 sys.path.insert(0, REPO)
-from fr3_vla_core.config import JOINT_VMAX, READY_Q  # noqa: E402
+from fr3_vla_core.config import GRIPPER_CALIBRATIONS, JOINT_VMAX, READY_Q  # noqa: E402
 from fr3_vla_core.ros_io import LATCHED_QOS  # noqa: E402
 
 PY = sys.executable
@@ -237,7 +237,8 @@ def test_recorder_session_produces_valid_labelled_episodes(procs, probe, tmp_pat
     out = tmp_path / "raw"
     procs("fake", FAKE, "--teleop")
     procs("cams", CAMS)
-    procs("recorder", RECORDER, "--out-dir", str(out), "--setup", "e2e")
+    # the fake teleop arm never rests at the ready pose: warn only (the ready check has its own test)
+    procs("recorder", RECORDER, "--out-dir", str(out), "--setup", "e2e", "--ready-check", "warn")
     wait_for(lambda: probe.rec.get("state") == "idle", 20, "recorder not up\n" + logs(tmp_path))
     probe.ctl.publish(String(data="start insert the peg"))
     wait_for(lambda: probe.rec.get("state") == "recording", 5, "did not start")
@@ -308,3 +309,35 @@ def test_supervisor_gates_on_and_stops_on_camera_loss(procs, probe, tmp_path):
     time.sleep(1.5)
     s = state()
     assert s["mode"] == "IDLE" and any("ON refused (external" in e for e in s["events"]), s["events"]
+
+
+def test_episode_must_start_at_ready_pose_and_vla_home_gets_there(procs, probe, tmp_path):
+    """The recorder refuses an episode away from READY_Q; `vla home` (go_home.py) moves the arm there through the
+    gate-like action server and opens the gripper to READY_GRIPPER_WIDTH; then the episode starts."""
+    from fr3_vla_core.config import READY_GRIPPER_WIDTH
+    from fr3_vla_core.episode import load_raw_episode
+
+    out = tmp_path / "raw"
+    q0 = READY_Q + np.array([0.3, -0.25, 0.2, 0.3, -0.2, -0.3, 0.4])
+    procs("fake", FAKE, "--start-q", ",".join(f"{v:.4f}" for v in q0))
+    procs("cams", CAMS)
+    procs("recorder", RECORDER, "--out-dir", str(out), "--setup", "e2e")
+    wait_for(lambda: probe.rec.get("state") == "idle", 20, "recorder not up\n" + logs(tmp_path))
+    probe.ctl.publish(String(data="start insert the peg"))
+    wait_for(lambda: "ready pose" in probe.rec.get("last_refusal", ""), 5, f"not refused: {probe.rec}")
+    assert probe.rec["state"] == "idle"
+
+    r = subprocess.run([PY, os.path.join(REPO, "vla_lib/commands/go_home.py"), "--speed", "0.25"],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "arm at the ready pose" in r.stdout and "gripper: open at 0.060 m" in r.stdout, r.stdout
+    assert probe.fake["refused"] == 0 and probe.dq_peak < 0.30, probe.dq_peak
+
+    probe.ctl.publish(String(data="start insert the peg"))
+    wait_for(lambda: probe.rec.get("state") == "recording", 5, f"did not start: {probe.rec}")
+    time.sleep(1.5)
+    probe.ctl.publish(String(data="stop"))
+    wait_for(lambda: probe.rec.get("saved_this_session") == 1 and probe.rec.get("saving") == 0, 20, "not saved")
+    a, meta = load_raw_episode(str(sorted(out.glob("*.npz"))[0]))
+    assert meta["start_deviation_from_ready_rad"] < 0.05 and np.allclose(meta["ready_q"], READY_Q)
+    assert abs(a["gripper_meas"][0] - GRIPPER_CALIBRATIONS["franka_hand"].normalize(READY_GRIPPER_WIDTH / 2)) < 0.02
