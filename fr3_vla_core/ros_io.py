@@ -91,6 +91,30 @@ def msg_to_chunk(msg: JointTrajectory) -> tuple[int, float, float, np.ndarray]:
     return cid, stamp_to_s(msg.header.stamp), float(dt[0]), chunk
 
 
+def publish_latched_once(node: Node, pub, msg, min_subs: int = 1, timeout: float = 5.0, settle: float = 1.0,
+                         linger: float = 1.0) -> int:
+    """Publish a latched message from a short-lived process (vla mode / vla instruct) so that it actually arrives.
+
+    The latched sample lives only while this process runs. Waiting for "any subscriber" is not enough: discovery
+    reports endpoints one by one, so a dashboard can match before the policy node and the sender exits too early.
+    Waits (at least `settle` s, at most `timeout` s) until every subscriber discovered in the graph is matched and
+    there are >= min_subs, publishes, then lingers for reliable delivery. Returns the matched subscriber count."""
+    import rclpy  # local: keeps this module importable without a ROS context in unit tests
+    topic = pub.topic_name
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < timeout:
+        rclpy.spin_once(node, timeout_sec=0.05)
+        matched = pub.get_subscription_count()
+        if time.monotonic() - t0 >= settle and matched >= max(min_subs, node.count_subscribers(topic)):
+            break
+    n = pub.get_subscription_count()
+    pub.publish(msg)
+    t1 = time.monotonic()
+    while time.monotonic() - t1 < linger:
+        rclpy.spin_once(node, timeout_sec=0.05)
+    return n
+
+
 def spin_in_background(*nodes) -> SingleThreadedExecutor:
     """Callbacks run in a background thread: the latch stays current while the GPU (or the mock) works.
 

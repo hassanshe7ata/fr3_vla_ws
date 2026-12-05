@@ -17,7 +17,7 @@ Documentation:
 fr3_vla_core/        ROS-free shared logic: config (limits, topics, gripper calibration), motion (delay compensation,
                      blending, safety limiter), episode (raw format, labelling), imaging, policy backends, ros_io
 scripts/nodes/       local_vla_node.py (policy), vla_bridge_node.py (to CRISP), dataset_recorder_node.py, camera_web_dashboard.py
-scripts/sim/         fake_fr3.py (CRISP-gate-like FR3), fake_cameras.py: GPU-free closed loop
+scripts/sim/         fake_fr3.py (CRISP-gate-like FR3), fake_cameras.py: GPU-free closed loop; mujoco_viewer.py: 3-D view
 scripts/launch/      run_integrated_system.sh, launch_realsense_cameras.sh, start_realsense.sh (one camera + its config)
 config/realsense/    d435_overhead.yaml, d405_wrist.yaml: versioned camera settings
 scripts/tools/       bench_smolvla.py (latency per GPU / dtype / denoising steps)
@@ -48,6 +48,9 @@ vla sim
 vla instruct "insert the orange peg into the blue hole"
 vla mode on        # the arm moves only while the supervisor is VLA_ACTIVE
 vla chunks         # chunks, latency, bridge decisions;   vla mode off  stops the arm
+# see it in 3-D: ASU-FR3's MuJoCo arm mirrors /joint_states (no physics), the bridge target as a blue ghost
+python3 -m venv --system-site-packages .venv-mujoco && .venv-mujoco/bin/pip install mujoco==3.2.6   # once
+.venv-mujoco/bin/python scripts/sim/mujoco_viewer.py      # --scene <ASU-FR3>/models/<scene>.xml (FR3_MJCF)
 
 # 1. ASU-FR3 running (MuJoCo physics, Isaac only renders the cameras; or the real FR3)
 export VLA_MODEL_ID=<your FR3 fine-tuned SmolVLA checkpoint>

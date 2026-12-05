@@ -12,7 +12,7 @@ from rclpy.node import Node  # noqa: E402
 from std_msgs.msg import String  # noqa: E402
 
 from fr3_vla_core.config import TOPIC_SUPERVISOR  # noqa: E402
-from fr3_vla_core.ros_io import LATCHED_QOS  # noqa: E402
+from fr3_vla_core.ros_io import LATCHED_QOS, publish_latched_once  # noqa: E402
 
 
 def main():
@@ -23,16 +23,8 @@ def main():
     rclpy.init()
     node = Node("vla_mode_cmd")
     pub = node.create_publisher(String, TOPIC_SUPERVISOR, LATCHED_QOS)
-    # The latched sample lives only as long as this process: wait for discovery of the policy node AND the
-    # bridge (both subscribe) before publishing, then linger so reliable delivery completes.
-    t0 = time.monotonic()
-    while time.monotonic() - t0 < 5.0 and pub.get_subscription_count() < 2:
-        rclpy.spin_once(node, timeout_sec=0.05)
-    n = pub.get_subscription_count()
-    pub.publish(String(data=mode))
-    t1 = time.monotonic()
-    while time.monotonic() - t1 < 1.0:
-        rclpy.spin_once(node, timeout_sec=0.05)
+    # policy node and bridge both subscribe; wait until every discovered subscriber is matched
+    n = publish_latched_once(node, pub, String(data=mode), min_subs=2)
     node.destroy_node()
     rclpy.shutdown()
     print(f"{TOPIC_SUPERVISOR} = {mode} (delivered to {n} subscribers)")

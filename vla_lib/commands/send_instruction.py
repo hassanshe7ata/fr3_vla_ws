@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 vla instruct "<text>" -- Publish a language instruction to /vla/instruction.
-Waits briefly for ROS 2 DDS discovery and publishes multiple times to ensure delivery.
+Waits until every discovered subscriber is matched, publishes once (latched), lingers for delivery.
 """
 
 import argparse
@@ -15,13 +15,12 @@ import rclpy
 from rclpy.node import Node
 from std_msgs.msg import String
 
-from fr3_vla_core.ros_io import LATCHED_QOS  # noqa: E402
+from fr3_vla_core.ros_io import LATCHED_QOS, publish_latched_once  # noqa: E402
 
 
 def main():
     parser = argparse.ArgumentParser(description="Send a language instruction to /vla/instruction")
     parser.add_argument("text", nargs="+", help='Instruction text, e.g. "go to pick the pig"')
-    parser.add_argument("--repeats", type=int, default=5, help="Number of publish repeats for reliable DDS delivery (default: 5)")
     args, ros_args = parser.parse_known_args()
 
     instruction = " ".join(args.text).strip()
@@ -34,20 +33,15 @@ def main():
     pub = node.create_publisher(String, "/vla/instruction", LATCHED_QOS)  # latched: the policy node requires it
 
     try:
-        # Wait up to 1.5s for at least one subscriber (e.g., local_vla_node) to discover this publisher
-        t0 = time.monotonic()
-        while rclpy.ok() and pub.get_subscription_count() == 0 and (time.monotonic() - t0) < 1.5:
-            rclpy.spin_once(node, timeout_sec=0.05)
-
-        subs = pub.get_subscription_count()
         msg = String()
         msg.data = instruction
-        for _ in range(max(1, args.repeats)):
-            pub.publish(msg)
-            rclpy.spin_once(node, timeout_sec=0.05)
-            time.sleep(0.05)
-
+        # wait until every discovered subscriber (policy node, recorder, dashboard) is matched, then publish once
+        subs = publish_latched_once(node, pub, msg, min_subs=1)
         print(f'Published to /vla/instruction: "{instruction}" (subscribers matched: {subs})')
+        if subs == 0:
+            print("vla instruct: no subscriber (policy node / recorder) found within 5 s; "
+                  "is the stack running on this ROS_DOMAIN_ID?", file=sys.stderr)
+            raise SystemExit(1)
     finally:
         node.destroy_node()
         if rclpy.ok():
