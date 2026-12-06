@@ -9,6 +9,7 @@ cleanly from either any host terminal (`vla rec --demo`) or inside `~/start-vla.
 import argparse
 import os
 import sys
+import time
 
 NODES_DIR = "/root/fr3_vla_ws/scripts/nodes"
 if NODES_DIR not in sys.path:
@@ -49,6 +50,18 @@ def main():
         out_dir = "/root/fr3_vla_ws/data"
 
     rclpy.init(args=ros_args)
+    # Live camera recording is disabled against the digital twin: the twin renders cameras only in stage 2 (see `vla rec-states`).
+    probe = rclpy.create_node("twin_probe")
+    time.sleep(1.5)                                                    # DDS discovery
+    twin_up = bool(probe.get_publishers_info_by_topic("/twin/status"))
+    probe.destroy_node()
+    if twin_up:
+        print("vla rec: live camera recording is DISABLED in simulation (the digital twin is up).\n"
+              "  Stage 1: vla rec-states      (states only)\n"
+              "  Stage 2: in the twin project  ./run.sh replay EPISODE.npz --publish   (Isaac renders the cameras)\n"
+              "  Stage 3: vla rec-replay       (records the replay, converts to LeRobot)", file=sys.stderr)
+        rclpy.shutdown()
+        sys.exit(2)
     recorder = DatasetRecorder(out_dir=out_dir, fps=args.fps)
 
     try:

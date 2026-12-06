@@ -78,8 +78,14 @@ Run the included portable launcher. It joins the digital twin's ROS network (dom
 1. In the twin project: `scripts/serve.sh [seed]` (headless stack, `/twin/*` interface). Check it: `./run.sh conform`.
 2. `./start-vla.sh` here, then in the container: `python3 -c "from twin_client import TwinClient as T; print(T().status())"`.
 3. New layout: `T().reset(seed)`; success of an episode: `T().episode_result()`.
-4. Recording is two-stage: this stack records **states** (`twin_episode_v1`, see the twin's `twin/episode_format.md`); the twin's
-   `./run.sh replay EPISODE.npz` renders the camera pictures afterwards. The twin publishes no live camera topics yet.
+4. Recording is three steps (live camera recording is **disabled** against the twin: `vla rec` refuses):
+   - `vla rec-states [--seconds N] [--task T]` records **states only** (`twin_episode_v1`) to `data/states/`, idle head/tail trimmed,
+     with the twin's success verdict and a gate-trip flag. Check a file: `python3 /root/twin/episode_check.py FILE`.
+   - `vla rec-replay` waits for a replay and stores it in lockstep, one frame per row, straight into one LeRobot dataset
+     (`data/lerobot_dataset`, mp4 videos, about 5 MB per 30 s episode, no intermediate files).
+   - In the twin project: `./run.sh replay /path/to/episode_XXXX.npz --publish` (Isaac Sim renders ~5 frames/s and publishes
+     `/camera/d405/color/image_raw`, `/camera/d435/color/image_raw`, `/replay/joint_states`, `/replay/status`; waits for `/replay/ack`).
+   - Checks: `scripts/tools/test_twin_bridge.py` (bridge arm and gripper against the twin).
 
 ### Legacy: Isaac Sim physics + CRISP + SmolVLA (domain 0, FastDDS; needs the old `fastdds_udp.xml` and a matching launcher)
 1. **Start Isaac Sim**, open `isaac_scene/fr3_moveit_scene2.usda`, and press **Play**.

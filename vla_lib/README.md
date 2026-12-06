@@ -13,6 +13,8 @@ Works from both **any host terminal** (`~/.local/bin/vla`, auto-executes inside 
 | `vla chunks [--once]`                            | —                | Live observer for `/vla/action_chunk` (`50×8`) and `/vla/metrics`.                                                   |
 | `vla instruct "<text>"`                          | —                | Publish a language instruction to `/vla/instruction`.                                                                |
 | `vla gripper <open\|close\|grasp\|move M>`       | —                | Open, smooth close, slow auto-grasp (stops on contact), or move the FR3 gripper (Isaac Sim + CRISP).                 |
+| `vla rec-states [--seconds N] [--task T] [--no-trim]` | `vla rs` | Digital twin, stage 1: record robot states only (`data/states/`, `twin_episode_v1`). |
+| `vla rec-replay [--root DIR] [--repo-id ID]` | `vla rp` | Digital twin, stage 3: record the twin's lockstep replay into a LeRobot dataset (start before the replay). |
 | `vla record [--demo] [--out-dir DIR] [--fps HZ]` | `vla rec`        | Record 30 Hz synchronized FR3 episodes (`.npz`; `--demo` saves to `learning_demo/raw_npz`).                          |
 | `vla convert [--demo] [--overwrite]`             | `vla conv`       | Convert recorded `.npz` episodes into a local `LeRobotDataset` v3.0 (`--demo` builds `learning_demo/dataset`).       |
 | `vla viz-demo [EP] [--port 9090]`                | `vla vd`         | Open `moaz/learning_demo` in Rerun web viewer (`http://localhost:9090`, learning demo only).                         |

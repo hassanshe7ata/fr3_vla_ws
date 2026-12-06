@@ -34,6 +34,8 @@ Commands:
   vla gripper <open|close|grasp|move M>  Control FR3 gripper (grasp = slow smooth auto-grip)
   vla record [--demo] [--out-dir DIR]    Record 30 Hz synchronized FR3 episodes (.npz)
   vla convert [--demo] [--overwrite]     Convert .npz episodes to local LeRobotDataset v3.0
+  vla rec-states [--seconds N] [--task T] Stage 1 (digital twin): record robot STATES only (twin_episode_v1)
+  vla rec-replay [--root DIR]             Stage 3 (digital twin): record the twin's replay in lockstep -> LeRobot dataset
   vla viz-demo [EP] [--port 9090]        Open learning_demo dataset in Rerun web viewer
   vla test-inputs [--offline]            Fixed-seed 3-input sensitivity test (D455, D405, instruction)
   vla run-blend [SRC] [BRIDGE_MODE]      Launch VLA stack with Bridge Cosine Blending (--blend-steps 8)
@@ -149,6 +151,12 @@ case "$cmd" in
     ;;
   record|rec)
     run_py "record_dataset.py" "$@"
+    ;;
+  rec-states|rs)
+    run_py "record_states.py" "$@"
+    ;;
+  rec-replay|rp)
+    run_py "record_replay.py" "$@"
     ;;
   convert|conv)
     run_py "convert_dataset.py" "$@"
