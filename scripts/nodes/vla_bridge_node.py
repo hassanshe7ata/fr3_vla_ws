@@ -30,7 +30,7 @@ import rclpy
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from builtin_interfaces.msg import Duration
-from control_msgs.action import FollowJointTrajectory
+from control_msgs.action import FollowJointTrajectory, GripperCommand
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Float32MultiArray, Float64MultiArray
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
@@ -45,6 +45,8 @@ ARM_JOINT_NAMES = [
     "fr3_joint6",
     "fr3_joint7",
 ]
+
+GRIP_FORCE_N = 20.0   # N per finger when closing (the twin's scripted task uses 20)
 
 # FR3 joint position limits [min, max] in radians (from joint_limits.yaml / URDF)
 ARM_JOINT_LIMITS = np.array(
@@ -62,11 +64,12 @@ ARM_JOINT_LIMITS = np.array(
 
 
 class VlaCrispBridgeNode(Node):
-    def __init__(self, f_exec_hz: float = 30.0, mode: str = "trajectory", blend_steps: int = 8):
+    def __init__(self, f_exec_hz: float = 30.0, mode: str = "trajectory", blend_steps: int = 8, gripper: str = "actions"):
         super().__init__("vla_crisp_bridge")
         self.f_exec_hz = f_exec_hz
         self.mode = mode
         self.blend_steps = max(0, int(blend_steps))
+        self.gripper_mode = gripper
         self._last_grip_closed: bool | None = None
         self._prev_arm_traj: np.ndarray | None = None
         self._prev_dispatch_t: float | None = None
@@ -97,6 +100,10 @@ class VlaCrispBridgeNode(Node):
             "/gripper/gripper_position_controller/commands",
             10,
         )
+
+        # Franka hand through the standard GripperCommand action (the digital twin and franka_ros2 both serve it):
+        # position = half the opening, closing grasps with max_effort. The crisp_py adapter topic above is only used with --gripper crisp.
+        self.gripper_ac = ActionClient(self, GripperCommand, "/franka_gripper/gripper_action")
 
         self.get_logger().info(
             f"VlaCrispBridgeNode started (mode='{self.mode}', f_exec={self.f_exec_hz:.0f}Hz, "
@@ -236,9 +243,18 @@ class VlaCrispBridgeNode(Node):
         #    (<= 0.5 closes gripper, > 0.5 opens gripper)
         grip_closed = bool(gripper_val < 0.015)
         if grip_closed != self._last_grip_closed:
-            crisp_grip = Float64MultiArray()
-            crisp_grip.data = [0.0 if grip_closed else 1.0]
-            self.crisp_grip_pub.publish(crisp_grip)
+            if self.gripper_mode == "crisp":
+                crisp_grip = Float64MultiArray()
+                crisp_grip.data = [0.0 if grip_closed else 1.0]
+                self.crisp_grip_pub.publish(crisp_grip)
+            elif self.gripper_ac.server_is_ready():
+                goal = GripperCommand.Goal()
+                goal.command.position = 0.0 if grip_closed else 0.04       # half the opening, m
+                goal.command.max_effort = GRIP_FORCE_N
+                self.gripper_ac.send_goal_async(goal)
+            else:
+                self.get_logger().warn("/franka_gripper/gripper_action not ready; gripper command skipped.")
+                return                                                      # try again with the next chunk
             self._last_grip_closed = grip_closed
 
         self.get_logger().info(
@@ -262,10 +278,12 @@ def main():
         default="trajectory",
         help="'trajectory' sends FollowJointTrajectory goals to /safety_gate/follow_joint_trajectory + lookahead to /target_joint; 'target_joint' publishes only to /target_joint (for joint_impedance_controller via safety_gate)",
     )
+    parser.add_argument("--gripper", choices=["actions", "crisp"], default="actions",
+                        help="'actions': /franka_gripper/gripper_action (digital twin, franka_ros2); 'crisp': legacy crisp_py hand adapter topic")
     args, ros_args = parser.parse_known_args()
 
     rclpy.init(args=ros_args)
-    node = VlaCrispBridgeNode(f_exec_hz=args.f_exec_hz, mode=args.mode, blend_steps=args.blend_steps)
+    node = VlaCrispBridgeNode(f_exec_hz=args.f_exec_hz, mode=args.mode, blend_steps=args.blend_steps, gripper=args.gripper)
     try:
         rclpy.spin(node)
     except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
