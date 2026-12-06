@@ -11,7 +11,7 @@ written: no .npz, no pictures.
   observation.state = 8 values (7 joints + fr3_finger_joint1);  action[t] = state[t+1] (last: itself)
   task              = the episode's `task` string (from the states file), else --task
 Status for the supervisor: /vla/recorder/status (std_msgs/String JSON, 1 Hz).
-Run:  python3 scripts/nodes/replay_recorder_node.py [--root DIR] [--repo-id ID]     (start it BEFORE the replay)
+Run:  python3 sim/nodes/replay_recorder_node.py [--root DIR] [--repo-id ID]     (start it BEFORE the replay)
 """
 import argparse
 import json
@@ -25,10 +25,10 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import Image, JointState
 from std_msgs.msg import String, UInt32
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from dataset_recorder_node import resize_rgb_256          # noqa: E402
-from lerobot_writer import JOINT_NAMES, append_episode, open_dataset   # noqa: E402
-from local_vla_node import imgmsg_to_rgb_numpy             # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "core"))
+from vla_core.dataset import append_episode, open_dataset      # noqa: E402
+from vla_core.preprocess import imgmsg_to_rgb_numpy, resize_rgb as resize_rgb_256   # noqa: E402
+from vla_core.schema import DEFAULT_TASK, FPS, JOINT_NAMES, REPO_ID, TOPIC_OVERHEAD, TOPIC_WRIST   # noqa: E402
 
 
 def key(stamp):
@@ -43,8 +43,8 @@ def row_key(t):                                           # the same split the p
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--root", default="/root/fr3_vla_ws/data/lerobot_dataset")
-    ap.add_argument("--repo-id", default="hassan/fr3_peg_in_hole")
-    ap.add_argument("--task", default="pick up the red peg and insert it into the blue hole")
+    ap.add_argument("--repo-id", default=REPO_ID)
+    ap.add_argument("--task", default=DEFAULT_TASK)
     ap.add_argument("--timeout", type=float, default=3600.0, help="give up if no replay arrives/finishes within this")
     a = ap.parse_args()
 
@@ -77,8 +77,8 @@ def main():
         elif d["state"] == "DONE":
             ep["done"] = True
 
-    node.create_subscription(Image, "/camera/d405/color/image_raw", on_img("d405"), qos)
-    node.create_subscription(Image, "/camera/d435/color/image_raw", on_img("d435"), qos)
+    node.create_subscription(Image, TOPIC_WRIST, on_img("d405"), qos)
+    node.create_subscription(Image, TOPIC_OVERHEAD, on_img("d435"), qos)
     node.create_subscription(JointState, "/replay/joint_states", on_joint, qos)
     node.create_subscription(String, "/replay/status", on_status, qos)
     ack = node.create_publisher(UInt32, "/replay/ack", qos)
@@ -118,7 +118,7 @@ def main():
     actions = np.concatenate([states[1:], states[-1:]])
     overhead, wrist = np.stack([r[1] for r in rows]), np.stack([r[2] for r in rows])
     task = info.get("task") or a.task
-    ds = open_dataset(a.root, a.repo_id, fps=30)
+    ds = open_dataset(a.root, a.repo_id, fps=FPS)
     n = append_episode(ds, states, actions, overhead, wrist, task)
     ds.finalize()
     print(f"RECORDER_OK {n} frames appended to {a.root} (episodes now {ds.meta.total_episodes})", flush=True)

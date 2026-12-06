@@ -15,6 +15,9 @@ import sys
 
 import numpy as np
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "core"))
+from vla_core.schema import VIDEO_KEYS  # noqa: E402  (feature names shared with the sim recorder)
+
 
 def main():
     parser = argparse.ArgumentParser(
@@ -122,12 +125,12 @@ def main():
             "shape": (state_dim,),
             "names": joint_names,
         },
-        "observation.images.overhead": {
+        VIDEO_KEYS["overhead"]: {
             "dtype": "video",
             "shape": cam1_shape,
             "names": ["height", "width", "channels"],
         },
-        "observation.images.wrist": {
+        VIDEO_KEYS["wrist"]: {
             "dtype": "video",
             "shape": cam2_shape,
             "names": ["height", "width", "channels"],
@@ -158,8 +161,8 @@ def main():
                 {
                     "observation.state": states[t],
                     "action": actions[t],
-                    "observation.images.overhead": cam1[t],
-                    "observation.images.wrist": cam2[t],
+                    VIDEO_KEYS["overhead"]: cam1[t],
+                    VIDEO_KEYS["wrist"]: cam2[t],
                     "task": task_str,
                 }
             )

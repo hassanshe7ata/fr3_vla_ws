@@ -15,37 +15,33 @@ Self-contained **ROS 2 Jazzy + LeRobot SmolVLA** workspace for the **Franka Rese
 
 ## Repository Structure
 
+One repo, three parts. **A policy trained in sim must see exactly what it sees in the lab, so anything that defines the policy's
+inputs and outputs lives once, in `core/vla_core`.**
+
 ```text
 fr3_vla_ws/
-├── README.md                                  # Project overview & setup guide
-├── start-vla.sh                               # Portable Docker container launcher (`fr3_vla:jazzy`)
-├── config/
-│   └── fastdds_udp.xml                        # legacy FastDDS profile (the twin uses its own Cyclone config)
-├── docker/
-│   └── Dockerfile                             # Docker image definition (fr3_vla:jazzy)
-├── isaac_scene/
-│   ├── fr3_moveit_scene.usda                  # Isaac Sim FR3 + D405 + D435 scene
-│   ├── fr3_moveit_scene2.usda                 # Updated Isaac Sim scene (gravity-comp compatible)
-│   └── fr3_moveit.usd/                        # Base USD scene assets
-├── scripts/
-│   ├── launch/
-│   │   ├── run_integrated_system.sh           # Unified VLA + Bridge launcher (--crisp, --realsense, --test)
-│   │   └── launch_realsense_cameras.sh        # Standalone RealSense D405 + D435 + web dashboard launcher
-│   ├── nodes/
-│   │   ├── local_vla_node.py                  # SmolVLA inference node (5 Hz GPU bfloat16)
-│   │   ├── vla_bridge_node.py                 # Delay-compensated action bridge to CRISP controllers
-│   │   ├── camera_web_dashboard.py            # Live HTTP MJPEG + telemetry dashboard (:8080)
-│   │   └── dataset_recorder_node.py           # 30 Hz synchronized episode recorder (.npz)
-│   └── tools/
-│       ├── test_vla_pipeline.py               # Synthetic sensor publisher & delay-compensation verifier
-│       └── bench_smolvla.py                   # Standalone GPU latency & VRAM benchmark
-└── vla_lib/
-    ├── README.md                              # Full `vla` CLI reference & examples
-    ├── vla                                    # Main CLI entrypoint
-    └── commands/                              # Modular CLI subcommands (inputs, chunks, gripper, record, convert, viz)
+├── start-vla.sh               # container launcher (joins the twin network: domain 89, Cyclone; mounts twin client)
+├── docker/ config/            # image (fr3_vla:jazzy) and the legacy FastDDS profile
+├── core/                      # shared by sim and reality
+│   ├── vla_core/              # schema.py (joint order, topics, image size, dataset keys), preprocess.py, dataset.py (LeRobot writer)
+│   ├── nodes/                 # local_vla_node.py (SmolVLA 5 Hz), vla_bridge_node.py (to CRISP), camera_web_dashboard.py
+│   ├── launch/                # run_integrated_system.sh (vla rb / vla rr)
+│   └── tools/                 # bench_smolvla.py, test_vla_pipeline.py, test_dataset_schema.py
+├── sim/                       # digital twin (mujoco-isaac-integeration): two-stage recording, tests
+│   ├── nodes/                 # state_recorder_node.py (stage 1), replay_recorder_node.py (stage 3 -> LeRobot)
+│   └── tools/                 # test_twin_bridge.py
+├── reality/                   # lab demos, real cameras, live recording (VR teleop recorder goes here)
+│   ├── nodes/                 # dataset_recorder_node.py (live 30 Hz recorder)
+│   ├── launch/                # launch_realsense_cameras.sh
+│   └── isaac_scene/           # legacy Isaac-physics scenes
+└── vla_lib/                   # the `vla` CLI (entry point + commands; sim and reality commands call into sim/ and reality/)
 ```
 
-> **Note:** Large runtime artifacts (`data/`, `learning_demo/`, `outputs/`, `isaac_scene/src/`, checkpoints, and `.npz` recordings) are excluded via `.gitignore`.
+Rules: never copy a constant or preprocessing step into `sim/` or `reality/`; import it from `vla_core`. Both recorders write the
+same LeRobot schema through `vla_core.dataset` (test: `python3 core/tools/test_dataset_schema.py`). Sim-only behaviour
+(`vla rec` refusing live recording while the twin is up, resets) stays in `sim/` and the CLI guards, never in `core/`.
+
+> **Note:** Large runtime artifacts (`data/`, `learning_demo/`, `outputs/`, `reality/isaac_scene/src/`, checkpoints, and `.npz` recordings) are excluded via `.gitignore`.
 
 ---
 
@@ -85,10 +81,10 @@ Run the included portable launcher. It joins the digital twin's ROS network (dom
      (`data/lerobot_dataset`, mp4 videos, about 5 MB per 30 s episode, no intermediate files).
    - In the twin project: `./run.sh replay /path/to/episode_XXXX.npz --publish` (Isaac Sim renders ~5 frames/s and publishes
      `/camera/d405/color/image_raw`, `/camera/d435/color/image_raw`, `/replay/joint_states`, `/replay/status`; waits for `/replay/ack`).
-   - Checks: `scripts/tools/test_twin_bridge.py` (bridge arm and gripper against the twin).
+   - Checks: `sim/tools/test_twin_bridge.py` (bridge arm and gripper against the twin).
 
 ### Legacy: Isaac Sim physics + CRISP + SmolVLA (domain 0, FastDDS; needs the old `fastdds_udp.xml` and a matching launcher)
-1. **Start Isaac Sim**, open `isaac_scene/fr3_moveit_scene2.usda`, and press **Play**.
+1. **Start Isaac Sim**, open `reality/isaac_scene/fr3_moveit_scene2.usda`, and press **Play**.
 2. **Start the CRISP Control Stack** (in your CRISP workspace):
    ```bash
    FR3_SCENE=scene_fric_gravcomp_v1.xml CONTROLLERS_FILE=controllers.yaml ROS_DOMAIN_ID=0 RMW=fastdds ./fr3 up isaac --rviz
@@ -112,7 +108,7 @@ Run the included portable launcher. It joins the digital twin's ROS network (dom
 
 ### Physical RealSense D405 & D435 Cameras
 ```bash
-bash scripts/launch/run_integrated_system.sh --realsense
+bash core/launch/run_integrated_system.sh --realsense
 ```
 
 ---

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Check the VLA bridge against the running digital twin: synthetic action chunks in, arm and gripper must move.
 
-Run inside the fr3_vla container (twin up):  ./start-vla.sh python3 scripts/tools/test_twin_bridge.py
-Starts vla_bridge_node.py itself. Chunk 1: joint 1 +0.15 rad over 50 steps, gripper open. Chunk 2: gripper closed. Each must show in the joint states.
+Run inside the fr3_vla container (twin up):  ./start-vla.sh python3 sim/tools/test_twin_bridge.py
+Starts core/nodes/vla_bridge_node.py itself. Chunk 1: joint 1 +0.15 rad over 50 steps, gripper open. Chunk 2: gripper closed. Each must show in the joint states.
 """
 import subprocess
 import sys
@@ -15,7 +15,7 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Float32MultiArray
 
-BRIDGE = Path(__file__).resolve().parents[1] / "nodes" / "vla_bridge_node.py"
+BRIDGE = Path(__file__).resolve().parents[2] / "core" / "nodes" / "vla_bridge_node.py"
 ARM = [f"fr3_joint{i}" for i in range(1, 8)]
 cur = {"q": None, "f": None}
 

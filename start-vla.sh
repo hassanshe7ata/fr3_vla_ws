@@ -27,7 +27,8 @@ docker run $TTY --rm --name fr3_vla \
   -e RMW_IMPLEMENTATION=rmw_cyclonedds_cpp \
   -e ROS_NETWORK_INTERFACE=lo \
   -e CYCLONEDDS_URI=file:///root/twin_config/cyclone_lo.xml \
-  -e PYTHONPATH=/root/twin \
+  -e PYTHONPATH=/root/twin:/root/fr3_vla_ws/core \
+  -e PYTHONDONTWRITEBYTECODE=1 \
   -e HF_HOME=/root/.cache/huggingface \
   -v /tmp/.X11-unix:/tmp/.X11-unix:rw \
   -v /dev:/dev \

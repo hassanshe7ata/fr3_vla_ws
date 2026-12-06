@@ -3,8 +3,8 @@
 # Run inside the container (e.g., started via ~/start-vla.sh)
 #
 # Usage:
-#   bash scripts/launch/launch_realsense_cameras.sh           # Launch both cameras and keep streaming
-#   bash scripts/launch/launch_realsense_cameras.sh --check   # Enumerate devices, launch, verify frames, and exit
+#   bash reality/launch/launch_realsense_cameras.sh           # Launch both cameras and keep streaming
+#   bash reality/launch/launch_realsense_cameras.sh --check   # Enumerate devices, launch, verify frames, and exit
 
 set -e
 
@@ -104,7 +104,7 @@ fi
 echo "=== 4. Starting rosbridge_websocket (ws://localhost:9090) & Live Web Dashboard (http://localhost:8080) ==="
 sleep 3
 ros2 launch rosbridge_server rosbridge_websocket_launch.xml >/dev/null 2>&1 &
-python3 /root/fr3_vla_ws/scripts/nodes/camera_web_dashboard.py --port 8080 &
+python3 /root/fr3_vla_ws/core/nodes/camera_web_dashboard.py --port 8080 &
 
 echo "=================================================================="
 echo " Both RealSense cameras are running!"

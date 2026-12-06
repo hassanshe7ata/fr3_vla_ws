@@ -13,6 +13,10 @@ FR3 Dataset Recorder Node for SmolVLA Fine-Tuning (Stage 3):
   so it can be converted or loaded directly for LeRobot SmolVLA 8-DoF fine-tuning.
 """
 
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[2] / "core"))   # vla_core, wherever this is run from
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[2] / "core" / "nodes"))
 import argparse
 import os
 import time
@@ -23,15 +27,8 @@ import torch.nn.functional as F
 import rclpy
 from sensor_msgs.msg import JointState
 
-from local_vla_node import ObservationLatch, FR3_JOINT_NAMES
-
-
-def resize_rgb_256(rgb: np.ndarray) -> np.ndarray:
-    if rgb.shape[0] == 256 and rgb.shape[1] == 256:
-        return rgb
-    t = torch.from_numpy(rgb).permute(2, 0, 1).unsqueeze(0).to(torch.float32)
-    t = F.interpolate(t, size=(256, 256), mode="bilinear", align_corners=False)
-    return t.squeeze(0).permute(1, 2, 0).clamp(0, 255).to(torch.uint8).numpy()
+from local_vla_node import ObservationLatch, FR3_JOINT_NAMES   # noqa: E402
+from vla_core.preprocess import resize_rgb as resize_rgb_256       # noqa: E402
 
 
 class DatasetRecorder(ObservationLatch):

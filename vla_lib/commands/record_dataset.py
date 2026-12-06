@@ -2,7 +2,7 @@
 """
 vla record -- Record 30 Hz synchronized FR3 demonstration episodes (.npz).
 
-Wraps /root/fr3_vla_ws/scripts/nodes/dataset_recorder_node.py so it can be run
+Wraps /root/fr3_vla_ws/reality/nodes/dataset_recorder_node.py so it can be run
 cleanly from either any host terminal (`vla rec --demo`) or inside `~/start-vla.sh`.
 """
 
@@ -11,7 +11,7 @@ import os
 import sys
 import time
 
-NODES_DIR = "/root/fr3_vla_ws/scripts/nodes"
+NODES_DIR = "/root/fr3_vla_ws/reality/nodes"
 if NODES_DIR not in sys.path:
     sys.path.insert(0, NODES_DIR)
 

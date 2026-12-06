@@ -8,6 +8,9 @@ Local VLA Node for FR3 (Stage 2):
                         to /vla/action_chunk and timing metrics to /vla/metrics.
 """
 
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[1] / "core"))   # vla_core, wherever this is run from
 import argparse
 import threading
 import time
@@ -26,28 +29,9 @@ from lerobot.policies.rtc.configuration_rtc import RTCConfig
 from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
 
 
-FR3_JOINT_NAMES = [
-    "fr3_joint1",
-    "fr3_joint2",
-    "fr3_joint3",
-    "fr3_joint4",
-    "fr3_joint5",
-    "fr3_joint6",
-    "fr3_joint7",
-    "fr3_finger_joint1",
-]
-
-
-def imgmsg_to_rgb_numpy(msg: Image) -> np.ndarray:
-    """Convert sensor_msgs/Image to (H, W, 3) uint8 RGB array directly via NumPy (NumPy 2.x safe)."""
-    arr = np.frombuffer(msg.data, dtype=np.uint8).reshape(msg.height, msg.width, -1)
-    if msg.encoding in ("bgr8", "8UC3"):
-        arr = arr[:, :, ::-1]
-    elif msg.encoding == "rgba8":
-        arr = arr[:, :, :3]
-    elif msg.encoding == "bgra8":
-        arr = arr[:, :, :3][:, :, ::-1]
-    return arr.copy()
+# Shared with every recorder and the dataset writer: core/vla_core (one definition, sim and reality)
+from vla_core.preprocess import imgmsg_to_rgb_numpy       # noqa: E402,F401
+from vla_core.schema import JOINT_NAMES as FR3_JOINT_NAMES  # noqa: E402,F401
 
 
 class ObservationLatch(Node):

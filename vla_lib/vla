@@ -109,7 +109,7 @@ run_stack() {
 
   if in_container; then
     VLA_RTC="$rtc_flag" VLA_BLEND_STEPS="$blend_steps" \
-      exec bash /root/fr3_vla_ws/scripts/launch/run_integrated_system.sh "$src" "$bridge_mode"
+      exec bash /root/fr3_vla_ws/core/launch/run_integrated_system.sh "$src" "$bridge_mode"
   else
     if ! docker ps --format '{{.Names}}' | grep -qx "$CONTAINER_NAME"; then
       die "container '${CONTAINER_NAME}' is not running. Start it first with ~/start-vla.sh"
@@ -122,7 +122,7 @@ run_stack() {
       -e "VLA_RTC=${rtc_flag}" \
       -e "VLA_BLEND_STEPS=${blend_steps}" \
       "$CONTAINER_NAME" \
-      bash /root/fr3_vla_ws/scripts/launch/run_integrated_system.sh "$src" "$bridge_mode"
+      bash /root/fr3_vla_ws/core/launch/run_integrated_system.sh "$src" "$bridge_mode"
   fi
 }
 

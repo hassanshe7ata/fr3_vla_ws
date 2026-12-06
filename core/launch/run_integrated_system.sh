@@ -3,9 +3,9 @@
 # Run inside the fr3_vla:jazzy container (started via ~/start-vla.sh)
 #
 # Usage:
-#   bash scripts/launch/run_integrated_system.sh --crisp     # Run Local SmolVLA + CRISP Bridge (connects to live CRISP stack / Isaac Sim / Real FR3)
-#   bash scripts/launch/run_integrated_system.sh --realsense # Launch physical RealSense D405 + D435 cameras + Local SmolVLA + CRISP Bridge
-#   bash scripts/launch/run_integrated_system.sh --test      # Run standalone test with simulated D405/D435 & dummy /joint_states
+#   bash core/launch/run_integrated_system.sh --crisp     # Run Local SmolVLA + CRISP Bridge (connects to live CRISP stack / Isaac Sim / Real FR3)
+#   bash core/launch/run_integrated_system.sh --realsense # Launch physical RealSense D405 + D435 cameras + Local SmolVLA + CRISP Bridge
+#   bash core/launch/run_integrated_system.sh --test      # Run standalone test with simulated D405/D435 & dummy /joint_states
 
 set -e
 
@@ -39,7 +39,7 @@ if [ "$MODE" == "--test" ]; then
     echo "=================================================================="
     echo " Starting Mode: STANDALONE TEST (Simulated D405/D435 + Joint States)"
     echo "=================================================================="
-    python3 /root/fr3_vla_ws/scripts/tools/test_vla_pipeline.py &
+    python3 /root/fr3_vla_ws/core/tools/test_vla_pipeline.py &
     PIDS+=($!)
     sleep 1
 elif [ "$MODE" == "--realsense" ]; then
@@ -70,7 +70,7 @@ elif [ "$MODE" == "--realsense" ]; then
     else
         echo "  [Notice] Physical RealSense D405/D435 USB cameras not detected in lsusb."
         echo "  [Fallback] Using simulated D405/D435 streams @30Hz until USB cameras are plugged in."
-        python3 /root/fr3_vla_ws/scripts/tools/test_vla_pipeline.py &
+        python3 /root/fr3_vla_ws/core/tools/test_vla_pipeline.py &
         PIDS+=($!)
         sleep 1
     fi
@@ -83,17 +83,17 @@ fi
 echo "=== Starting rosbridge (ws://localhost:9090) & Live Camera Web Dashboard (http://localhost:8080) ==="
 ros2 launch rosbridge_server rosbridge_websocket_launch.xml >/dev/null 2>&1 &
 PIDS+=($!)
-python3 /root/fr3_vla_ws/scripts/nodes/camera_web_dashboard.py --port 8080 &
+python3 /root/fr3_vla_ws/core/nodes/camera_web_dashboard.py --port 8080 &
 PIDS+=($!)
 
 echo "=== Starting VLA <-> CRISP Bridge Node (--mode $BRIDGE_MODE, --blend-steps $VLA_BLEND_STEPS) ==="
-python3 /root/fr3_vla_ws/scripts/nodes/vla_bridge_node.py --mode "$BRIDGE_MODE" --blend-steps "$VLA_BLEND_STEPS" &
+python3 /root/fr3_vla_ws/core/nodes/vla_bridge_node.py --mode "$BRIDGE_MODE" --blend-steps "$VLA_BLEND_STEPS" &
 PIDS+=($!)
 
 if [ "$VLA_RTC" = "1" ]; then
     echo "=== Starting Local SmolVLA Node (5 Hz GPU Inference + Native LeRobot RTC) ==="
-    python3 /root/fr3_vla_ws/scripts/nodes/local_vla_node.py --rtc
+    python3 /root/fr3_vla_ws/core/nodes/local_vla_node.py --rtc
 else
     echo "=== Starting Local SmolVLA Node (5 Hz GPU Inference) ==="
-    python3 /root/fr3_vla_ws/scripts/nodes/local_vla_node.py
+    python3 /root/fr3_vla_ws/core/nodes/local_vla_node.py
 fi

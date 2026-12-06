@@ -68,7 +68,7 @@ vla rr crisp target_joint       # Native LeRobot RTC Inpainting (crisp + joint_i
 ## End-to-End Flow: Isaac Sim → CRISP Teleop → Record → Convert → Rerun (`learning_demo`)
 
 1. **Terminal 1 — Isaac Sim:**
-   - Open `/home/moaz-elhawwary/fr3_vla_ws/isaac_scene/fr3_moveit_scene2.usda` and click **Play**.
+   - Open `/home/moaz-elhawwary/fr3_vla_ws/reality/isaac_scene/fr3_moveit_scene2.usda` and click **Play**.
 2. **Terminal 2 — CRISP Stack + RViz (Domain 0, FastDDS, gravity disabled in USDA):**
    ```bash
    cd ~/gp_control/ASU-FR3

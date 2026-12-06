@@ -5,7 +5,7 @@ Writes one twin_episode_v1 file per episode (format: the twin's twin/episode_for
   t, q (N,7), fingers (N,2), seed, part_names, parts (N,P,7), task, and from the twin: tripped (bool), result (JSON string
   from /twin/episode_result at the end). Stage 2 (the twin) renders the cameras from it: `./run.sh replay FILE --publish`.
 Stops on Ctrl-C or --seconds. Status for the supervisor: /vla/recorder/status (JSON, 1 Hz).
-Run:  python3 scripts/nodes/state_recorder_node.py [--seconds N] [--task TEXT] [--out-dir DIR]
+Run:  python3 sim/nodes/state_recorder_node.py [--seconds N] [--task TEXT] [--out-dir DIR]
 """
 import argparse
 import json
@@ -21,17 +21,20 @@ from std_msgs.msg import String
 from tf2_msgs.msg import TFMessage
 
 sys.path.insert(0, "/root/twin")
+from pathlib import Path   # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "core"))
+from vla_core.schema import ARM_JOINT_NAMES, DEFAULT_TASK, FPS   # noqa: E402
 from twin_client import TwinClient, TwinError    # noqa: E402
 
-ARM = [f"fr3_joint{i}" for i in range(1, 8)]
+ARM = ARM_JOINT_NAMES
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--seconds", type=float, default=0.0, help="stop after this long (default: until Ctrl-C)")
-    ap.add_argument("--task", default="pick up the red peg and insert it into the blue hole")
+    ap.add_argument("--task", default=DEFAULT_TASK)
     ap.add_argument("--out-dir", default="/root/fr3_vla_ws/data/states")
-    ap.add_argument("--fps", type=float, default=30.0)
+    ap.add_argument("--fps", type=float, default=float(FPS))
     ap.add_argument("--no-trim", action="store_true", help="keep the idle head and tail (default: trim to the motion +- 1 s; replay renders ~5 frames/s)")
     a = ap.parse_args()
     os.makedirs(a.out_dir, exist_ok=True)
