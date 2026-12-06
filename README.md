@@ -81,6 +81,9 @@ Run the included portable launcher. It joins the digital twin's ROS network (dom
      (`data/lerobot_dataset`, mp4 videos, about 5 MB per 30 s episode, no intermediate files).
    - In the twin project: `./run.sh replay /path/to/episode_XXXX.npz --publish` (Isaac Sim renders ~5 frames/s and publishes
      `/camera/d405/color/image_raw`, `/camera/d435/color/image_raw`, `/replay/joint_states`, `/replay/status`; waits for `/replay/ack`).
+   - After every replay the recorder verifies the episode by itself and writes `data/verify/<episode>/`: `contact_sheet.jpg` (8 moments,
+     both cameras: open this one image), `preview.mp4`, `report.json` (PASS/WARN/FAIL checks, twin verdict, gate-trip flag).
+     Any dataset episode later: `vla verify --episode N`.
    - Checks: `sim/tools/test_twin_bridge.py` (bridge arm and gripper against the twin).
 
 ### Legacy: Isaac Sim physics + CRISP + SmolVLA (domain 0, FastDDS; needs the old `fastdds_udp.xml` and a matching launcher)

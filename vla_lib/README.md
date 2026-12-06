@@ -14,6 +14,7 @@ Works from both **any host terminal** (`~/.local/bin/vla`, auto-executes inside 
 | `vla instruct "<text>"`                          | —                | Publish a language instruction to `/vla/instruction`.                                                                |
 | `vla gripper <open\|close\|grasp\|move M>`       | —                | Open, smooth close, slow auto-grasp (stops on contact), or move the FR3 gripper (Isaac Sim + CRISP).                 |
 | `vla rec-states [--seconds N] [--task T] [--no-trim]` | `vla rs` | Digital twin, stage 1: record robot states only (`data/states/`, `twin_episode_v1`). |
+| `vla verify [--episode N]` | `vla vf` | Contact sheet + preview mp4 + checks for an episode in the LeRobot dataset (automatic after each replay). |
 | `vla rec-replay [--root DIR] [--repo-id ID]` | `vla rp` | Digital twin, stage 3: record the twin's lockstep replay into a LeRobot dataset (start before the replay). |
 | `vla record [--demo] [--out-dir DIR] [--fps HZ]` | `vla rec`        | Record 30 Hz synchronized FR3 episodes (`.npz`; `--demo` saves to `learning_demo/raw_npz`).                          |
 | `vla convert [--demo] [--overwrite]`             | `vla conv`       | Convert recorded `.npz` episodes into a local `LeRobotDataset` v3.0 (`--demo` builds `learning_demo/dataset`).       |

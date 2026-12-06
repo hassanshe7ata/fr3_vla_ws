@@ -26,6 +26,8 @@ from sensor_msgs.msg import Image, JointState
 from std_msgs.msg import String, UInt32
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "core"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from episode_verify import verify_episode                      # noqa: E402
 from vla_core.dataset import append_episode, open_dataset      # noqa: E402
 from vla_core.preprocess import imgmsg_to_rgb_numpy, resize_rgb as resize_rgb_256   # noqa: E402
 from vla_core.schema import DEFAULT_TASK, FPS, JOINT_NAMES, REPO_ID, TOPIC_OVERHEAD, TOPIC_WRIST   # noqa: E402
@@ -53,7 +55,7 @@ def main():
     qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
     img = {"d405": {}, "d435": {}}
     joints = {}
-    ep = {"rows": [], "info": None, "done": False, "pending": []}
+    ep = {"rows": [], "info": None, "done": False, "pending": [], "t": []}
 
     def on_img(name):
         def cb(m):
@@ -70,7 +72,7 @@ def main():
         if d["state"] == "START":
             for c in (img["d405"], img["d435"], joints):
                 c.clear()
-            ep.update(rows=[], info=d, done=False, pending=[])
+            ep.update(rows=[], info=d, done=False, pending=[], t=[])
             node.get_logger().info(f"START episode {d['episode']}: {d['rows']} rows, seed {d['seed']}")
         elif d["state"] == "ROW":
             ep["pending"].append(d)
@@ -102,6 +104,7 @@ def main():
             if k in img["d405"] and k in img["d435"] and k in joints:
                 ep["pending"].pop(0)
                 ep["rows"].append((joints.pop(k), img["d435"].pop(k), img["d405"].pop(k)))
+                ep["t"].append(d["t"])
                 state["s"] = "RECORDING"
                 ack.publish(UInt32(data=d["row"]))
             else:
@@ -121,8 +124,16 @@ def main():
     ds = open_dataset(a.root, a.repo_id, fps=FPS)
     n = append_episode(ds, states, actions, overhead, wrist, task)
     ds.finalize()
+    verdict = "n/a"
+    try:
+        report = verify_episode(Path(a.root).parent / "verify" / f"{info['episode']}", states, actions, overhead, wrist, ep["t"], info,
+                                dataset_root=a.root, repo_id=a.repo_id, episode_index=ds.meta.total_episodes - 1)
+        verdict = report["verdict"]
+        print(f"VERIFY {verdict} {report['counts']} -> {Path(a.root).parent / 'verify' / info['episode']}", flush=True)
+    except Exception as exc:  # noqa: BLE001
+        print(f"VERIFY_FAILED {type(exc).__name__}: {exc}", flush=True)
     print(f"RECORDER_OK {n} frames appended to {a.root} (episodes now {ds.meta.total_episodes})", flush=True)
-    status.publish(String(data=json.dumps({"state": "DONE", "rows": n, "stamp": time.time()})))
+    status.publish(String(data=json.dumps({"state": "DONE", "rows": n, "verify": verdict, "stamp": time.time()})))
     time.sleep(0.5)
     return 0
 

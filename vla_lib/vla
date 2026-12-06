@@ -35,6 +35,7 @@ Commands:
   vla record [--demo] [--out-dir DIR]    Record 30 Hz synchronized FR3 episodes (.npz)
   vla convert [--demo] [--overwrite]     Convert .npz episodes to local LeRobotDataset v3.0
   vla rec-states [--seconds N] [--task T] Stage 1 (digital twin): record robot STATES only (twin_episode_v1)
+  vla verify [--episode N]                Contact sheet + preview mp4 + checks for a dataset episode (automatic after each replay)
   vla rec-replay [--root DIR]             Stage 3 (digital twin): record the twin's replay in lockstep -> LeRobot dataset
   vla viz-demo [EP] [--port 9090]        Open learning_demo dataset in Rerun web viewer
   vla test-inputs [--offline]            Fixed-seed 3-input sensitivity test (D455, D405, instruction)
@@ -154,6 +155,9 @@ case "$cmd" in
     ;;
   rec-states|rs)
     run_py "record_states.py" "$@"
+    ;;
+  verify|vf)
+    run_py "verify_episode.py" "$@"
     ;;
   rec-replay|rp)
     run_py "record_replay.py" "$@"
