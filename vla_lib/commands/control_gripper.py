@@ -1,216 +1,106 @@
 #!/usr/bin/env python3
 """
-vla gripper <open|close|grasp|move WIDTH_M> -- Direct FR3 gripper control.
-Publishes to BOTH:
-  1. /isaac_joint_commands (sensor_msgs/JointState for fr3_finger_joint1 & fr3_finger_joint2 in Isaac Sim)
-  2. /gripper/gripper_position_controller/commands (std_msgs/Float64MultiArray for CRISP / real Franka Hand)
+vla gripper <open|close|grasp|move> -- FR3 gripper control through the standard Franka gripper action
+(control_msgs/GripperCommand on /franka_gripper/gripper_action): the digital twin (MuJoCo fin-ray hand) and the real
+franka_ros2 gripper both serve it, so the same command works on both.
 
-Actions:
-  open   : Open fully to +0.0185 m/finger (80 mm gap).
-  close  : Smoothly close all the way to -0.0215 m/finger (0 mm gap).
-  grasp  : Smoothly & slowly close until the fingers grip an object (auto contact/stall
-           detection + gentle squeeze hold), without crushing or fully closing.
-  move M : Move to a specific per-finger position in meters [-0.0215..0.0185].
+  open        : open fully (40 mm per finger, 80 mm gap)
+  close       : close until the fingers are blocked or fully closed (max effort 20 N, change with --effort)
+  grasp       : same as close; reported as GRIPPED when something blocked the fingers (an object is held)
+  grasp --gap MM : close towards a total gap of MM millimetres (blocked by an object earlier)
+  move M      : go to M metres PER FINGER, 0.0 (closed) .. 0.04 (open). Opening is a move; closing below the current
+                width is a grasp: it stops only where an object blocks the fingers, else it closes fully (same on the real hand).
+
+Changed from the Isaac-physics version: no /isaac_joint_commands and no crisp adapter topic, and the finger range is
+0..0.04 m (the old -0.0215..0.0185 was Isaac's joint offset). Old flags (--speed --squeeze --duration --rate) are ignored.
 """
-
 import argparse
+import sys
 import time
 
 import rclpy
-from rclpy.node import Node
-from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
+from control_msgs.action import GripperCommand
+from rclpy.action import ActionClient
+from rclpy.qos import QoSProfile, ReliabilityPolicy
 from sensor_msgs.msg import JointState
-from std_msgs.msg import Float64MultiArray
 
-
-MIN_FINGER_M = -0.0215  # -0.0215 m per finger = 0 mm total opening (closed, custom fin-ray gripper)
-MAX_FINGER_M = 0.0185   # +0.0185 m per finger = 80 mm total opening (open, custom fin-ray gripper)
+MAX_FINGER_M = 0.04      # per finger, fully open (80 mm gap)
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Control FR3 gripper (Isaac Sim + CRISP)")
-    parser.add_argument("action", choices=["open", "close", "grasp", "move"], help="Gripper action")
-    parser.add_argument("width", nargs="?", type=float, default=None, help="Target per-finger position in meters [-0.0215..0.0185] (for 'move')")
-    parser.add_argument("--speed", type=float, default=None, help="Closing speed in m/s per finger for smooth ramp (default: 0.018 for grasp, 0.025 for close)")
-    parser.add_argument("--squeeze", type=float, default=0.003, help="Extra preload past contact in meters/finger for 'grasp' (default: 0.003 = 3 mm)")
-    parser.add_argument("--gap", type=float, default=None, help="Optional target total gap in mm for 'grasp' (e.g. --gap 26) instead of auto contact stop")
-    parser.add_argument("--duration", type=float, default=0.4, help="Max burst duration in seconds for open/move delivery (default: 0.4)")
-    parser.add_argument("--rate", type=float, default=500.0, help="Publish rate in Hz to win over 1kHz arm commands on /isaac_joint_commands (default: 500)")
+    parser = argparse.ArgumentParser(description="Control the FR3 gripper (digital twin or real Franka hand)")
+    parser.add_argument("action", choices=["open", "close", "grasp", "move"])
+    parser.add_argument("width", nargs="?", type=float, default=None, help="per-finger target in metres [0..0.04] (for 'move')")
+    parser.add_argument("--effort", type=float, default=20.0, help="max force in N when closing (default 20)")
+    parser.add_argument("--gap", type=float, default=None, help="for 'grasp': target total gap in mm")
+    parser.add_argument("--timeout", type=float, default=15.0, help="seconds to wait for the action (default 15)")
     args, ros_args = parser.parse_known_args()
+    ignored = [a for a in ros_args if a.startswith("--") and a.split("=")[0] in ("--speed", "--squeeze", "--duration", "--rate")]
+    if ignored:
+        print(f"note: ignoring old option(s) {ignored}", file=sys.stderr)
 
     if args.action == "open":
-        target_pos = MAX_FINGER_M
-        crisp_val = 1.0
+        target = MAX_FINGER_M
     elif args.action == "close":
-        target_pos = MIN_FINGER_M
-        crisp_val = 0.0
+        target = 0.0
     elif args.action == "grasp":
-        if args.gap is not None:
-            target_pos = max(MIN_FINGER_M, min(MAX_FINGER_M, MIN_FINGER_M + (float(args.gap) / 2000.0)))
-        else:
-            target_pos = MIN_FINGER_M
-        crisp_val = 0.0
+        target = 0.0 if args.gap is None else max(0.0, min(MAX_FINGER_M, args.gap / 2000.0))
     else:
         if args.width is None:
-            print(f"Error: 'move' requires a per-finger target in meters [{MIN_FINGER_M}..{MAX_FINGER_M}], e.g. 'vla gripper move 0.0'")
-            raise SystemExit(1)
-        target_pos = max(MIN_FINGER_M, min(MAX_FINGER_M, float(args.width)))
-        crisp_val = 1.0 if target_pos >= (MIN_FINGER_M + 0.015) else 0.0
+            print("Error: 'move' needs a per-finger target in metres [0..0.04], e.g. 'vla gripper move 0.02'")
+            return 1
+        target = max(0.0, min(MAX_FINGER_M, args.width))
 
-    rclpy.init(args=ros_args)
-    node = Node("vla_gripper_cmd")
-    isaac_pub = node.create_publisher(JointState, "/isaac_joint_commands", 10)
-    crisp_pub = node.create_publisher(Float64MultiArray, "/gripper/gripper_position_controller/commands", 10)
-
-    latest_fingers: dict[str, float] = {}
-
-    def _on_isaac_js(msg: JointState):
-        for name, pos in zip(msg.name, msg.position):
-            if name in ("fr3_finger_joint1", "fr3_finger_joint2"):
-                latest_fingers[name] = float(pos)
-
-    qos_be = QoSProfile(
-        reliability=ReliabilityPolicy.BEST_EFFORT,
-        history=HistoryPolicy.KEEP_LAST,
-        depth=1,
-    )
-    node.create_subscription(JointState, "/isaac_joint_states", _on_isaac_js, qos_be)
-
+    rclpy.init()
+    node = rclpy.create_node("vla_gripper_cmd")
+    width = {"m": None}
+    node.create_subscription(JointState, "/franka_gripper/joint_states",
+                             lambda m: width.__setitem__("m", float(sum(m.position[:2]))),
+                             QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT))
+    client = ActionClient(node, GripperCommand, "/franka_gripper/gripper_action")
     try:
-        # Wait briefly for DDS discovery and initial /isaac_joint_states reading
-        t0 = time.monotonic()
-        while rclpy.ok() and (time.monotonic() - t0) < 3.0:
-            rclpy.spin_once(node, timeout_sec=0.02)
-            has_sub = isaac_pub.get_subscription_count() > 0 or crisp_pub.get_subscription_count() > 0
-            has_js = "fr3_finger_joint1" in latest_fingers and "fr3_finger_joint2" in latest_fingers
-            if has_sub and (has_js or (time.monotonic() - t0) >= 0.4):
-                break
-
-        js = JointState()
-        js.name = ["fr3_finger_joint1", "fr3_finger_joint2"]
-
-        crisp_msg = Float64MultiArray()
-        crisp_msg.data = [crisp_val]
-        for _ in range(3):
-            crisp_pub.publish(crisp_msg)
-
-        period = 1.0 / max(50.0, float(args.rate))
-        contact_detected = False
-        final_cmd = target_pos
-
-        if args.action in ("grasp", "close"):
-            # Smooth linear ramp from current measured position toward target_pos
-            if "fr3_finger_joint1" in latest_fingers and "fr3_finger_joint2" in latest_fingers:
-                start_pos = 0.5 * (latest_fingers["fr3_finger_joint1"] + latest_fingers["fr3_finger_joint2"])
-            else:
-                start_pos = MAX_FINGER_M
-
-            speed = float(args.speed) if args.speed is not None else (0.018 if args.action == "grasp" else 0.025)
-            speed = max(0.002, min(0.15, speed))
-            squeeze_m = max(0.001, float(args.squeeze))
-            auto_contact = (args.action == "grasp" and args.gap is None)
-
-            dist = start_pos - target_pos
-            ramp_dur = max(0.15, abs(dist) / speed)
-            t_start = time.monotonic()
-            stall_since = None
-            prev_meas = start_pos
-            prev_meas_t = t_start
-            cmd_pos = start_pos
-
-            while rclpy.ok():
-                now = time.monotonic()
-                elapsed = now - t_start
-                alpha = min(1.0, elapsed / ramp_dur)
-                cmd_pos = start_pos + (target_pos - start_pos) * alpha
-
-                js.header.stamp = node.get_clock().now().to_msg()
-                js.position = [cmd_pos, cmd_pos]
-                isaac_pub.publish(js)
-                rclpy.spin_once(node, timeout_sec=0.0)
-
-                if auto_contact and elapsed >= 0.15 and "fr3_finger_joint1" in latest_fingers and "fr3_finger_joint2" in latest_fingers:
-                    meas = 0.5 * (latest_fingers["fr3_finger_joint1"] + latest_fingers["fr3_finger_joint2"])
-                    dt = now - prev_meas_t
-                    vel = (meas - prev_meas) / dt if dt >= 0.04 else -1.0
-                    if dt >= 0.04:
-                        prev_meas = meas
-                        prev_meas_t = now
-
-                    lag = meas - cmd_pos  # positive when object resists closing
-                    if lag >= squeeze_m and abs(vel) < 0.008:
-                        if stall_since is None:
-                            stall_since = now
-                        elif (now - stall_since) >= 0.12:
-                            contact_detected = True
-                            final_cmd = max(MIN_FINGER_M, min(MAX_FINGER_M, meas - squeeze_m))
-                            break
-                    else:
-                        stall_since = None
-
-                if alpha >= 1.0:
-                    final_cmd = target_pos
-                    break
-                time.sleep(period)
-
-            # Hold burst at final_cmd so Isaac Sim locks onto the exact hold position
-            t_hold = time.monotonic()
-            js.position = [final_cmd, final_cmd]
-            while rclpy.ok() and (time.monotonic() - t_hold) < 0.25:
-                js.header.stamp = node.get_clock().now().to_msg()
-                isaac_pub.publish(js)
-                rclpy.spin_once(node, timeout_sec=0.0)
-                time.sleep(period)
+        if not client.wait_for_server(timeout_sec=10.0):
+            print("vla gripper: /franka_gripper/gripper_action not available (is the twin or the robot stack up?)", file=sys.stderr)
+            return 1
+        for _ in range(20):                                   # the width before the command decides open vs close
+            rclpy.spin_once(node, timeout_sec=0.05)
+        w0 = width["m"] if width["m"] is not None else MAX_FINGER_M * 2
+        goal = GripperCommand.Goal()
+        goal.command.position = float(target)
+        goal.command.max_effort = float(args.effort)
+        fut = client.send_goal_async(goal)
+        end = time.time() + args.timeout
+        while not fut.done() and time.time() < end:
+            rclpy.spin_once(node, timeout_sec=0.05)
+        handle = fut.result() if fut.done() else None
+        if handle is None or not handle.accepted:
+            print("vla gripper: goal not accepted", file=sys.stderr)
+            return 1
+        res_fut = handle.get_result_async()
+        while not res_fut.done() and time.time() < end:
+            rclpy.spin_once(node, timeout_sec=0.05)
+        if not res_fut.done():
+            print("vla gripper: timed out waiting for the result", file=sys.stderr)
+            return 1
+        r = res_fut.result().result
+        for _ in range(10):
+            rclpy.spin_once(node, timeout_sec=0.05)
+        w = width["m"] if width["m"] is not None else 2 * r.position
+        closing = target * 2 < w0 - 0.002 or args.action in ("close", "grasp")
+        if r.reached_goal:
+            status = "OK"
+        elif closing and w > 0.002:
+            status = "GRIPPED (blocked by an object)"
+        elif closing:
+            status = "CLOSED FULLY (nothing blocked the fingers at the target: closing is a grasp, as on the real Franka)"
         else:
-            # Direct high-rate burst for 'open' and 'move'
-            js.position = [target_pos, target_pos]
-            max_dur = max(0.1, float(args.duration))
-            min_dur = 0.08
-            t_start = time.monotonic()
-            reached = False
-
-            while rclpy.ok() and (time.monotonic() - t_start) < max_dur:
-                js.header.stamp = node.get_clock().now().to_msg()
-                isaac_pub.publish(js)
-                rclpy.spin_once(node, timeout_sec=0.0)
-                elapsed = time.monotonic() - t_start
-                if elapsed >= min_dur and "fr3_finger_joint1" in latest_fingers and "fr3_finger_joint2" in latest_fingers:
-                    f1 = latest_fingers["fr3_finger_joint1"]
-                    f2 = latest_fingers["fr3_finger_joint2"]
-                    if abs(f1 - target_pos) <= 0.002 and abs(f2 - target_pos) <= 0.002:
-                        reached = True
-                        break
-                time.sleep(period)
-
-            t_settle = time.monotonic()
-            while rclpy.ok() and not reached and (time.monotonic() - t_settle) < 0.8:
-                rclpy.spin_once(node, timeout_sec=0.02)
-                if "fr3_finger_joint1" in latest_fingers and "fr3_finger_joint2" in latest_fingers:
-                    f1 = latest_fingers["fr3_finger_joint1"]
-                    f2 = latest_fingers["fr3_finger_joint2"]
-                    if abs(f1 - target_pos) <= 0.002 and abs(f2 - target_pos) <= 0.002:
-                        reached = True
-                        break
-
-        if "fr3_finger_joint1" in latest_fingers and "fr3_finger_joint2" in latest_fingers:
-            meas_pos = 0.5 * (latest_fingers["fr3_finger_joint1"] + latest_fingers["fr3_finger_joint2"])
-            meas_gap_mm = (meas_pos - MIN_FINGER_M) * 2000.0
-            status = "GRIPPED" if contact_detected else ("OK" if abs(meas_pos - final_cmd) <= 0.003 else "HOLDING")
-            meas_str = f"measured={meas_pos*1000:.1f}mm/finger (gap {meas_gap_mm:.1f}mm, {status})"
-        else:
-            meas_str = "measured=n/a (Isaac Sim not publishing /isaac_joint_states)"
-
-        gap_mm = (final_cmd - MIN_FINGER_M) * 2000.0
-        print(
-            f"Gripper -> {args.action.upper()} | hold={final_cmd*1000:.1f}mm/finger "
-            f"(gap {gap_mm:.1f}mm) | {meas_str} | "
-            f"subs: isaac={isaac_pub.get_subscription_count()}, crisp={crisp_pub.get_subscription_count()}"
-        )
+            status = "NOT REACHED"
+        print(f"[{args.action}] target {target * 1000:.1f} mm/finger -> measured gap {w * 1000:.1f} mm ({status})")
+        return 0 if status != "NOT REACHED" else 1
     finally:
         node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
+        rclpy.shutdown()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
