@@ -29,6 +29,7 @@ docker run $TTY --rm --name fr3_vla \
   -e CYCLONEDDS_URI=file:///root/twin_config/cyclone_lo.xml \
   -e PYTHONPATH=/root/twin:/root/fr3_vla_ws/core \
   -e PYTHONDONTWRITEBYTECODE=1 \
+  -e VLA_IMAGE_QOS=reliable \
   -e HF_HOME=/root/.cache/huggingface \
   -v /tmp/.X11-unix:/tmp/.X11-unix:rw \
   -v /dev:/dev \

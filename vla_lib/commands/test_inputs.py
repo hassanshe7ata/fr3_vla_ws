@@ -38,6 +38,9 @@ FR3_JOINT_NAMES = [
 def capture_live_snapshot(timeout: float = 5.0):
     import rclpy
     from rclpy.node import Node
+    import os as _os, sys as _sys
+    _sys.path.insert(0, _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "..", "..", "core"))
+    from vla_core.qos import image_qos
     from rclpy.qos import qos_profile_sensor_data
     from sensor_msgs.msg import Image, JointState
 
@@ -73,9 +76,9 @@ def capture_live_snapshot(timeout: float = 5.0):
             state["q"] = q
 
     for t in ("/camera/d435/color/image_raw", "/camera/d435/color/image_rect_raw"):
-        node.create_subscription(Image, t, on_d435, qos_profile_sensor_data)
+        node.create_subscription(Image, t, on_d435, image_qos())
     for t in ("/camera/d405/color/image_raw", "/camera/d405/color/image_rect_raw"):
-        node.create_subscription(Image, t, on_d405, qos_profile_sensor_data)
+        node.create_subscription(Image, t, on_d405, image_qos())
     node.create_subscription(JointState, "/joint_states", on_js, qos_profile_sensor_data)
     node.create_subscription(JointState, "/isaac_joint_states", on_js, qos_profile_sensor_data)
 

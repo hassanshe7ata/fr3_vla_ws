@@ -18,6 +18,9 @@ from collections import deque
 import numpy as np
 import rclpy
 from rclpy.node import Node
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.join(_os.path.dirname(_os.path.abspath(__file__)), "..", "..", "core"))
+from vla_core.qos import image_qos  # noqa: E402
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Image, JointState
 from std_msgs.msg import String
@@ -102,11 +105,11 @@ class InputsObserver(Node):
         # Camera subscriptions (matching local_vla_node.py)
         for topic in ("/camera/d435/color/image_raw", "/camera/d435/color/image_rect_raw"):
             self.create_subscription(
-                Image, topic, lambda m, t=topic: self._on_cam("d435", t, m), qos_profile_sensor_data
+                Image, topic, lambda m, t=topic: self._on_cam("d435", t, m), image_qos()
             )
         for topic in ("/camera/d405/color/image_raw", "/camera/d405/color/image_rect_raw"):
             self.create_subscription(
-                Image, topic, lambda m, t=topic: self._on_cam("d405", t, m), qos_profile_sensor_data
+                Image, topic, lambda m, t=topic: self._on_cam("d405", t, m), image_qos()
             )
 
         # Instruction & Supervisor Mode

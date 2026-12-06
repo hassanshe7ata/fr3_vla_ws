@@ -30,6 +30,7 @@ from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
 
 
 # Shared with every recorder and the dataset writer: core/vla_core (one definition, sim and reality)
+from vla_core.qos import image_qos                           # noqa: E402
 from vla_core.preprocess import imgmsg_to_rgb_numpy       # noqa: E402,F401
 from vla_core.schema import JOINT_NAMES as FR3_JOINT_NAMES  # noqa: E402,F401
 
@@ -66,25 +67,25 @@ class ObservationLatch(Node):
             Image,
             "/camera/d405/color/image_raw",
             self._on_d405,
-            qos_profile_sensor_data,
+            image_qos(),
         )
         self.create_subscription(
             Image,
             "/camera/d405/color/image_rect_raw",
             self._on_d405,
-            qos_profile_sensor_data,
+            image_qos(),
         )
         self.create_subscription(
             Image,
             "/camera/d435/color/image_raw",
             self._on_d435,
-            qos_profile_sensor_data,
+            image_qos(),
         )
         self.create_subscription(
             Image,
             "/camera/d435/color/image_rect_raw",
             self._on_d435,
-            qos_profile_sensor_data,
+            image_qos(),
         )
         self.create_subscription(
             String,
