@@ -5,6 +5,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         python3-venv python3-pip python3-dev git ffmpeg \
         libgl1 libglib2.0-0 \
         ros-jazzy-rmw-fastrtps-cpp \
+        ros-jazzy-rmw-cyclonedds-cpp \
         ros-jazzy-cv-bridge \
         ros-jazzy-sensor-msgs ros-jazzy-std-msgs \
     && rm -rf /var/lib/apt/lists/*

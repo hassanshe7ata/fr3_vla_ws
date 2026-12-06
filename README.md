@@ -20,7 +20,7 @@ fr3_vla_ws/
 ├── README.md                                  # Project overview & setup guide
 ├── start-vla.sh                               # Portable Docker container launcher (`fr3_vla:jazzy`)
 ├── config/
-│   └── fastdds_udp.xml                        # FastDDS UDPv4 profile (host, Isaac Sim, containers)
+│   └── fastdds_udp.xml                        # legacy FastDDS profile (the twin uses its own Cyclone config)
 ├── docker/
 │   └── Dockerfile                             # Docker image definition (fr3_vla:jazzy)
 ├── isaac_scene/
@@ -63,7 +63,7 @@ docker build -t fr3_vla:jazzy -f docker/Dockerfile .
 ```
 
 ### 3. Launch the Container
-Run the included portable launcher (automatically mounts the repo, `config/fastdds_udp.xml`, `vla` CLI, and HuggingFace cache):
+Run the included portable launcher. It joins the digital twin's ROS network (domain 89, CycloneDDS on loopback) and mounts the repo, the twin's `config/cyclone_lo.xml` and `twin/` client (from `TWIN_DIR`, default `~/Desktop/mujoco-isaac-integeration`), the `vla` CLI and the HuggingFace cache:
 ```bash
 ./start-vla.sh
 ```
@@ -73,7 +73,15 @@ Run the included portable launcher (automatically mounts the repo, `config/fastd
 
 ## Quick Start
 
-### Simulation (Isaac Sim + CRISP + SmolVLA)
+### Simulation on the digital twin (MuJoCo + CRISP, Isaac Sim renders)
+
+1. In the twin project: `scripts/serve.sh [seed]` (headless stack, `/twin/*` interface). Check it: `./run.sh conform`.
+2. `./start-vla.sh` here, then in the container: `python3 -c "from twin_client import TwinClient as T; print(T().status())"`.
+3. New layout: `T().reset(seed)`; success of an episode: `T().episode_result()`.
+4. Recording is two-stage: this stack records **states** (`twin_episode_v1`, see the twin's `twin/episode_format.md`); the twin's
+   `./run.sh replay EPISODE.npz` renders the camera pictures afterwards. The twin publishes no live camera topics yet.
+
+### Legacy: Isaac Sim physics + CRISP + SmolVLA (domain 0, FastDDS; needs the old `fastdds_udp.xml` and a matching launcher)
 1. **Start Isaac Sim**, open `isaac_scene/fr3_moveit_scene2.usda`, and press **Play**.
 2. **Start the CRISP Control Stack** (in your CRISP workspace):
    ```bash
