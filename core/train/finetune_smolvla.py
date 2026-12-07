@@ -43,6 +43,7 @@ def main():
     ap.add_argument("--root", default="/root/fr3_vla_ws/data/lerobot_dataset")
     ap.add_argument("--repo-id", default=REPO_ID)
     ap.add_argument("--base", default=FRANKA_BASE, help="starting checkpoint: hub id or a path with pretrained_model/ (default: the Franka joint-space SmolVLA)")
+    ap.add_argument("--profile", default=None, help="key of vla_core.schema.BASES that gives the camera mapping; default: the --base value (set it when --base is a local copy)")
     ap.add_argument("--empty-cameras", type=int, default=None, help="extra empty camera slots; default 1 for smolvla_base (3 slots), 0 for 2-camera checkpoints such as lerobot/smolvla_libero")
     ap.add_argument("--steps", type=int, default=20000)
     ap.add_argument("--batch-size", type=int, default=32)
@@ -55,7 +56,7 @@ def main():
     ap.add_argument("--output-dir", default=None)
     ap.add_argument("--num-workers", type=int, default=4)
     args, extra = ap.parse_known_args()
-    profile = BASES.get(args.base, {"camera_map": SMOLVLA_CAMERA_MAP, "empty_cameras": 0})
+    profile = BASES.get(args.profile or args.base, {"camera_map": SMOLVLA_CAMERA_MAP, "empty_cameras": 0})
     out = args.output_dir or f"/root/fr3_vla_ws/data/outputs/smolvla_{args.steps}"
     cmd = ["lerobot-train", f"--policy.path={args.base}", "--policy.push_to_hub=false", f"--policy.empty_cameras={args.empty_cameras if args.empty_cameras is not None else profile['empty_cameras']}",
            f"--dataset.repo_id={args.repo_id}", f"--dataset.root={args.root}",
