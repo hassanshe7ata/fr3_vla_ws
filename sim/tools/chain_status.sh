@@ -8,7 +8,7 @@ echo "-- milestones (logs/experiments.log)"; tail -5 logs/experiments.log 2>/dev
 for r in v1 v2; do
   f=logs/train_$r.log; [ -f "$f" ] || continue
   line=$(tr '\r' '\n' < "$f" | grep -E "Training: +[0-9]+%" | tail -1 | sed -E 's/INFO.*//' | cut -c1-90)
-  loss=$(tr '\r' '\n' < "$f" | grep -o "step:[0-9]* .*loss:[0-9.]*" | tail -1 | sed -E 's/ smpl.*loss:/  loss:/')
+  loss=$(tr '\r' '\n' < "$f" | grep -oE "step:[0-9]+ smpl:[^ ]+ ep:[^ ]+ epch:[^ ]+ loss:[0-9.]+" | tail -1 | sed -E 's/ smpl.*loss:/  loss:/')
   done_=$(grep -c "End of training" "$f")
   echo "-- training $r: ${line:-not started}  [${loss:-no loss yet}]  $([ "$done_" -gt 0 ] && echo FINISHED)"
 done
