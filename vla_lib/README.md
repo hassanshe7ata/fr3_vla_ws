@@ -20,8 +20,8 @@ Works from both **any host terminal** (`~/.local/bin/vla`, auto-executes inside 
 | `vla convert [--demo] [--overwrite]`             | `vla conv`       | Convert recorded `.npz` episodes into a local `LeRobotDataset` v3.0 (`--demo` builds `learning_demo/dataset`).       |
 | `vla viz-demo [EP] [--port 9090]`                | `vla vd`         | Open `moaz/learning_demo` in Rerun web viewer (`http://localhost:9090`, learning demo only).                         |
 | `vla test-inputs [--offline]`                    | —                | Fixed-seed 3-input sensitivity test proving chunks change with D455, D405, and instruction.                          |
-| `vla run-blend [SRC] [BRIDGE_MODE]`              | `vla rb`         | Launch integrated VLA stack with **Bridge Cosine Blending** (`--blend-steps 8`, `<0.1ms` CPU; defaults: `crisp trajectory`). |
-| `vla run-rtc [SRC] [BRIDGE_MODE]`                | `vla rr`         | Launch integrated VLA stack with **Native LeRobot Inference-Time RTC Inpainting** (`--rtc`, `--blend-steps 0`; defaults: `crisp trajectory`). |
+| `vla run-blend [SRC] [BRIDGE_MODE]`              | `vla rb`         | Launch integrated VLA stack with **Bridge Cosine Blending** (`--blend-steps 8`, `<0.1ms` CPU; defaults: `crisp cartesian`). |
+| `vla run-rtc [SRC] [BRIDGE_MODE]`                | `vla rr`         | Launch integrated VLA stack with **Native LeRobot Inference-Time RTC Inpainting** (`--rtc`, `--blend-steps 0`; defaults: `crisp cartesian`). |
 | `vla table`                                      | —                | Print the formatted command table in the terminal.                                                                   |
 | `vla doc`                                        | —                | Display this Markdown reference (`vla_lib/README.md`).                                                               |
 | `vla help`                                       | —                | Show detailed CLI help.                                                                                              |
@@ -60,9 +60,9 @@ vla vd                  # episode 0
 vla viz-demo 1          # episode 1
 
 # Launch integrated VLA + Bridge stack in either continuity mode:
-vla rb                          # Bridge Cosine Blending (crisp + trajectory)
+vla rb                          # Bridge Cosine Blending (crisp + cartesian impedance via FK)
 vla rb crisp target_joint       # Bridge Cosine Blending (crisp + joint_impedance_controller)
-vla rr                          # Native LeRobot RTC Inpainting (crisp + trajectory)
+vla rr                          # Native LeRobot RTC Inpainting (crisp + cartesian impedance via FK)
 vla rr crisp target_joint       # Native LeRobot RTC Inpainting (crisp + joint_impedance_controller)
 ```
 

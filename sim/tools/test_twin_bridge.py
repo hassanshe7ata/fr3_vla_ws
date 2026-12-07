@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check the VLA bridge against the running digital twin: synthetic action chunks in, arm and gripper must move.
 
-Run inside the fr3_vla container (twin up):  ./start-vla.sh python3 sim/tools/test_twin_bridge.py
+Run inside the fr3_vla container (twin up):  ./start-vla.sh python3 sim/tools/test_twin_bridge.py [--mode trajectory|cartesian]
 Starts core/nodes/vla_bridge_node.py itself. Chunk 1: joint 1 +0.15 rad over 50 steps, gripper open. Chunk 2: gripper closed. Each must show in the joint states.
 """
 import subprocess
@@ -49,7 +49,8 @@ def main():
     node.create_subscription(JointState, "/franka/joint_states", on_arm, best)
     node.create_subscription(JointState, "/franka_gripper/joint_states", lambda m: cur.__setitem__("f", float(sum(m.position[:2]))), best)
     pub = node.create_publisher(Float32MultiArray, "/vla/action_chunk", 10)
-    bridge = subprocess.Popen([sys.executable, str(BRIDGE), "--mode", "trajectory"], stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+    mode = sys.argv[sys.argv.index("--mode") + 1] if "--mode" in sys.argv else "trajectory"
+    bridge = subprocess.Popen([sys.executable, str(BRIDGE), "--mode", mode], stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
     ok = []
     try:
         end = time.time() + 15
@@ -57,7 +58,7 @@ def main():
             rclpy.spin_once(node, timeout_sec=0.1)
         q0, f0 = cur["q"].copy(), cur["f"]
         print(f"start: q1={q0[0]:.3f} rad, opening={f0 * 1000:.1f} mm", flush=True)
-        spin(node, 3)                                           # bridge discovers the action server
+        spin(node, 8 if mode == 'cartesian' else 3)            # bridge discovers the action server (cartesian: robot description, controller)
         pub.publish(chunk(q0, 0.15, 0.04, 1))
         spin(node, 4)
         dq = cur["q"][0] - q0[0]

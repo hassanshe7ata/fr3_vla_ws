@@ -13,7 +13,7 @@ source /opt/ros/jazzy/setup.bash
 export PATH=/opt/vla_venv/bin:$PATH
 
 MODE="${1:---crisp}"
-BRIDGE_MODE="${2:-trajectory}"
+BRIDGE_MODE="${2:-cartesian}"
 VLA_BLEND_STEPS="${VLA_BLEND_STEPS:-8}"
 VLA_RTC="${VLA_RTC:-0}"
 PIDS=()

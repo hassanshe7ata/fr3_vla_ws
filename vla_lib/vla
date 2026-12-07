@@ -105,7 +105,7 @@ run_stack() {
   local rtc_flag="$1"
   local blend_steps="$2"
   local src="${3:-crisp}"
-  local bridge_mode="${4:-trajectory}"
+  local bridge_mode="${4:-cartesian}"
   [[ "$src" == --* ]] || src="--${src}"
 
   if in_container; then
@@ -172,10 +172,10 @@ case "$cmd" in
     run_py "test_inputs.py" "$@"
     ;;
   run-blend|rb)
-    run_stack 0 8 "${1:-crisp}" "${2:-trajectory}"
+    run_stack 0 8 "${1:-crisp}" "${2:-cartesian}"
     ;;
   run-rtc|rr)
-    run_stack 1 0 "${1:-crisp}" "${2:-trajectory}"
+    run_stack 1 0 "${1:-crisp}" "${2:-cartesian}"
     ;;
   table)
     show_table

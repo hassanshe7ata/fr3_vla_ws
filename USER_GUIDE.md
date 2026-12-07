@@ -102,7 +102,8 @@ cd ~/Desktop/mujoco-isaac-integeration && scripts/serve.sh 0
 python3 -c "from twin_client import TwinClient as T; print(T().status())"   # state READY, gripper_mm ~60
 vla in --once                                  # both cameras, joint states, instruction, supervisor mode
 python3 core/tools/test_dataset_schema.py      # dataset writer round trip
-python3 sim/tools/test_twin_bridge.py          # bridge moves the arm and the gripper in the twin
+python3 sim/tools/test_twin_bridge.py --mode cartesian   # bridge moves the arm and the gripper in the twin
+python3 core/tools/test_fk.py --seconds 5      # forward kinematics vs the stack's measured TCP pose
 ```
 
 Twin lifecycle from Python (inside the container):
@@ -239,7 +240,7 @@ hold-still baseline, the policy does not generalise yet and a closed-loop run wi
 **Evaluation with videos (recommended):**
 ```bash
 sim/tools/eval_closed_loop.sh --model /root/fr3_vla_ws/data/outputs/MY_RUN/checkpoints/last/pretrained_model_merged \
-  --seeds "19 20 21 22 3 12" --name MY_RUN --seconds 60 --speed-limit 0.6 --no-rtc
+  --seeds "19 20 21 22 3 12" --name MY_RUN --seconds 60 --speed-limit 0.6 --no-rtc          # bridge mode cartesian (default)
 ```
 It starts the twin, the live cameras and one container with the bridge, the policy node and the driver. Per seed: pause the policy,
 reset the twin, set `VLA_ACTIVE`, publish the instruction, record the attempt, stop after 60 s or 3 s of continuous gate trip.
@@ -247,6 +248,7 @@ reset the twin, set `VLA_ACTIVE`, publish the instruction, record the attempt, s
 | option | meaning |
 |---|---|
 | `--no-rtc` | compiled inference, ~145 ms per chunk. **Use this.** Without it the script runs RTC (see below) |
+| `--bridge-mode M` | `cartesian` (default: compliant, FK, see "Controller" below), `trajectory`, `target_joint` |
 | `--num-steps N` | flow-matching denoising steps (checkpoint default 10; RTC mode defaults to 5) |
 | `--speed-limit F` | the bridge stretches chunk timing so no joint exceeds F x its speed limit (instead of the gate refusing it) |
 | `--steps` | send "task. Step: word" from the live tracker (checkpoints trained on labels) |
@@ -265,7 +267,7 @@ jumped and tripped the gate on speed (run 3: 5 of 6 attempts). Keep it off on th
 ```bash
 # twin repo: scripts/serve.sh 3   and   ./run.sh cameras --subframes 1
 # this repo, inside ./start-vla.sh:
-python3 core/nodes/vla_bridge_node.py --mode trajectory --speed-limit-frac 0.6 &
+python3 core/nodes/vla_bridge_node.py --mode cartesian --speed-limit-frac 0.6 &
 python3 core/nodes/local_vla_node.py --model-id /root/fr3_vla_ws/data/outputs/MY_RUN/checkpoints/last/pretrained_model_merged --max-image-age 0.35 &
 ros2 topic pub --once /supervisor/mode std_msgs/String "{data: VLA_ACTIVE}"
 vla instruct "pick up the red peg and insert it into the blue hole"
@@ -274,18 +276,42 @@ vla chunks                                     # live chunk rate and latency
 
 Node options (`local_vla_node.py`): `--model-id`, `--rate-hz` (5), `--compile MODE|off`, `--max-image-age` (seconds; 0.35 for the twin's
 cameras, which are ~130 ms old when they arrive), `--rtc`, `--rtc-exec-horizon`, `--rtc-guidance-weight`, `--num-steps`.
-Bridge options (`vla_bridge_node.py`): `--mode trajectory|target_joint`, `--speed-limit-frac`, `--blend-steps` (8),
+Bridge options (`vla_bridge_node.py`): `--mode cartesian|trajectory|target_joint`, `--pose-filter-hz` (5), `--hold-timeout` (1 s), `--speed-limit-frac`, `--blend-steps` (8),
 `--grip-close-below` / `--grip-open-above` (per-finger metres, 0.023 / 0.027 with a dead zone in between), `--gripper actions|crisp`.
 
 **How chunks are executed.** The bridge receives a chunk ~0.5 s after its pictures were taken (picture age, waiting for a fresh
-picture, inference), skips the actions whose time has passed, blends the seam with the running chunk and sends the rest as a
-`FollowJointTrajectory` goal to `/safety_gate/follow_joint_trajectory`. A new chunk replaces the running one (~2-5 per second).
+picture, inference), skips the actions whose time has passed, blends the seam with the running chunk and executes the rest (cartesian mode: as a
+`/target_pose` stream, see below; trajectory mode: as a `FollowJointTrajectory` goal to `/safety_gate/follow_joint_trajectory`).
+A new chunk replaces the running one (~2-5 per second).
 The gripper value is turned into open or close with hysteresis and sent as a `GripperCommand` action.
 
-**Controller.** `--mode trajectory` runs the standard `joint_trajectory_controller` (stiff joint PD, effort, 1 kHz). The demonstrations
-were recorded under CRISP's compliant Cartesian impedance controller. Contact under the stiff controller produces larger forces
-(run 3 touched the peg at 18-20 N and tripped). `--mode target_joint` sends `/target_joint` to CRISP's `joint_impedance_controller`
-instead (compliant); it is implemented but not yet evaluated.
+**Controller: Cartesian impedance through forward kinematics (default since 8 Dec 2026).** The policy stays in joint space; the
+bridge's `--mode cartesian` executes it on CRISP's compliant `cartesian_impedance_controller`, the controller the demonstrations were
+recorded with:
+
+1. Each chunk is delay-compensated and seam-blended in joint space as before, then time-stretched by `--speed-limit-frac`.
+2. Forward kinematics (`core/vla_core/kinematics.py`, numpy, from the URDF the stack publishes on `/robot_description`) turns every
+   step into a TCP pose: frame `fr3_hand_tcp` in `base`, exactly what the controller regulates and the gate checks. Checked against
+   the stack's measured pose while the arm moved 40 cm: median 0.000 mm, max 0.33 mm, rotation max 0.009 deg (`core/tools/test_fk.py`).
+3. A 30 Hz timer streams the pose for "now" (interpolated, through a one-pole low-pass, `--pose-filter-hz`, default 5) to
+   `/target_pose`, and the joints to `/target_joint` as the controller's weak nullspace reference (stiffness 2). The safety gate then
+   ramps speed and limits the lead (5 cm) as for every Cartesian target.
+4. No chunk for `--hold-timeout` (1 s): the bridge stops publishing and the controller holds its last target, so a paused policy or a
+   reset never receives a stale target.
+5. A watchdog checks the active controller every second and switches back to Cartesian impedance (holding the measured pose first):
+   a twin reset restarts the stack with `joint_trajectory_controller` active.
+
+Same noisy policy-like input (0.01 rad per joint per step, new chunk every 0.2 s), `sim/tools/test_bridge_modes.py`:
+
+| mode | tracking error (median) | TCP jitter | max joint speed |
+|---|---|---|---|
+| `trajectory` (stiff `joint_trajectory_controller`) | 11.9 mm | 2.12 mm | 1.39 rad/s |
+| `cartesian` | 4.6 mm | 0.33 mm | 0.24 rad/s |
+| `cartesian`, noise 0.02 rad | 7.3 mm | 0.60 mm | 0.34 rad/s |
+
+Other modes: `--mode trajectory` (the gate requires `joint_trajectory_controller` to be active), `--mode target_joint` (`/target_joint`
+only, for `joint_impedance_controller`). Only one node may publish `/target_pose`: the gate trips on two publishers.
+Twin stack: ASU-FR3 pinned at `fac2878` (main of 4 Dec 2026).
 
 ## 10. Run on the real robot
 
@@ -392,7 +418,8 @@ Offline (run 3): training episode error 0.0028 rad vs hold-still 0.0174 (fits we
 standing still). Known limits:
 * **Too few demonstrations for new layouts.** More seeds (50-100) is the next lever; `run_batch.sh` makes them unattended.
 * **No grasp yet.** The policy approaches but does not close at the right moment.
-* **Stiff execution controller** (section 9): try `--mode target_joint` before loosening the force limit.
+* **Execution controller:** runs 1-3 were evaluated on the stiff `joint_trajectory_controller`; the compliant Cartesian mode
+  (section 9) is the default from 8 Dec 2026.
 * **Camera rate** 6.7 Hz with two cameras on one GPU limits how fast the policy can react.
 * Parts' sizes, masses and friction are assumed values; the D435 intrinsics are assumed.
 
@@ -406,6 +433,7 @@ standing still). Known limits:
 | `core/vla_core/preprocess.py` | ROS image to RGB, the 512 letterbox (`resize_rgb`) |
 | `core/vla_core/dataset.py` | LeRobot dataset writer shared by all recorders |
 | `core/vla_core/qos.py` | image QoS (reliable on loopback) |
+| `core/vla_core/kinematics.py` | forward kinematics from the URDF (TCP pose for the Cartesian bridge mode) |
 | `core/nodes/local_vla_node.py` | SmolVLA inference node |
 | `core/nodes/vla_bridge_node.py` | chunk execution through the safety gate, gripper |
 | `core/nodes/camera_web_dashboard.py` | camera and telemetry dashboard, http://localhost:8080 |
@@ -421,7 +449,8 @@ standing still). Known limits:
 | `sim/tools/eval_closed_loop.sh`, `eval_driver.py` | closed-loop evaluation with videos |
 | `sim/tools/run_train512.sh`, `run_experiments.sh` | example unattended chains |
 | `sim/tools/*_status.sh` | monitors |
-| `sim/tools/test_twin_bridge.py` | bridge test against the twin |
+| `sim/tools/test_twin_bridge.py`, `test_bridge_modes.py` | bridge tests against the twin (arm + gripper; noisy chunks, mode comparison, reset watchdog) |
+| `core/tools/test_fk.py` | FK vs the measured TCP pose |
 | `sim/PLAN_after_render.md`, `sim/PLAN_subtask_labeling.md` | design notes of the training and labelling plans |
 | `reality/nodes/dataset_recorder_node.py`, `reality/launch/launch_realsense_cameras.sh` | lab recording and cameras |
 | `reality/isaac_scene/` | legacy Isaac-physics scenes (domain 0, FastDDS), not used with the twin |
