@@ -10,6 +10,7 @@
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TWIN_DIR="${TWIN_DIR:-$HOME/Desktop/mujoco-isaac-integeration}"
+ORIG_ARGS=("$@")
 MODEL=""; SEEDS=""; NAME=""; SECS=60; SPEED=0.6; STEPS=""; COMPILE=""; RTC="--rtc"; NSTEPS=5; AGE=0.35
 while [ $# -gt 0 ]; do case "$1" in
   --model) MODEL="$2"; shift 2 ;; --seeds) SEEDS="$2"; shift 2 ;; --name) NAME="$2"; shift 2 ;;
@@ -49,3 +50,11 @@ for x in r:
 print(f"\nsuccess: {sum(x['success'] for x in r)} of {len(r)}")
 PY
 say "eval $NAME finished; see logs/eval_${NAME}_summary.md"
+# Fallback (RTC was never run live before 2026-12-07): if the RTC node produced (almost) no chunks, redo the eval without RTC (compiled).
+if [ -n "$RTC" ]; then
+  CH=$(python3 -c "import json;print(sum(x['chunks'] for x in json.load(open('$HERE/data/demos/$NAME/results.json'))))" 2>/dev/null || echo 0)
+  if [ "${CH:-0}" -lt 20 ]; then
+    say "RTC eval produced $CH chunks: node failed? (see logs/eval_${NAME}_node.log); re-running WITHOUT RTC as ${NAME}_nortc"
+    exec "$0" "${ORIG_ARGS[@]}" --no-rtc --name "${NAME}_nortc"
+  fi
+fi
