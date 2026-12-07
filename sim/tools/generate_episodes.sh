@@ -58,10 +58,10 @@ PY
 )"
     [ "$ok" = yes ] || { say "$name: demonstrator failed or gate tripped, not rendered"; continue; }
     say "$name: replay + record"
-    VLA "python3 sim/nodes/replay_recorder_node.py" >> "$LOG" 2>&1 &
+    VLA "python3 sim/nodes/replay_recorder_node.py --timeout 1500" >> "$LOG" 2>&1 &
     REC=$!
     sleep 10
-    (cd "$TWIN_DIR" && ./run.sh replay "$f" --publish >> "$LOG" 2>&1)
+    (cd "$TWIN_DIR" && timeout 1500 ./run.sh replay "$f" --publish >> "$LOG" 2>&1)
     wait $REC
     say "$name: $(grep -h 'VERIFY ' "$LOG" | tail -1 | cut -c1-160)"
   done
