@@ -353,7 +353,9 @@ class VlaExecutor(Node):
             steps_elapsed = max(0, int(round((now_infer_t - self._prev_infer_t) * self.f_exec_hz)))
             if steps_elapsed < self._prev_raw_chunk.shape[1]:
                 rtc_kwargs["prev_chunk_left_over"] = self._prev_raw_chunk[:, steps_elapsed:, :].detach()
-                rtc_kwargs["inference_delay"] = max(1, int(round((self._last_inf_ms / 1000.0) * self.f_exec_hz)))
+                # steps the robot executes before this chunk can start = picture age + preprocessing + inference (not inference alone)
+                delay_ms = snap["obs_age_ms"] + t_preprocess_ms + self._last_inf_ms
+                rtc_kwargs["inference_delay"] = max(1, int(round((delay_ms / 1000.0) * self.f_exec_hz)))
                 rtc_kwargs["execution_horizon"] = self.rtc_exec_horizon
 
         grad_ctx = torch.no_grad() if self.enable_rtc else torch.inference_mode()
@@ -428,6 +430,7 @@ def main():
     parser.add_argument("--compile", dest="compile_mode", default=os.environ.get("VLA_COMPILE", "off"),
                         help="torch.compile mode (e.g. reduce-overhead = CUDA graphs, 5.7x faster) or off; default from env VLA_COMPILE")
     parser.add_argument("--max-image-age", type=float, default=0.2)
+    parser.add_argument("--num-steps", type=int, default=0, help="flow-matching denoising steps (0 = checkpoint value, 10); 5 halves inference time")
     parser.add_argument("--rtc", action="store_true", help="Enable native LeRobot Inference-Time RTC inpainting")
     parser.add_argument("--rtc-guidance-weight", type=float, default=10.0, help="RTC max_guidance_weight (default: 10.0)")
     parser.add_argument("--rtc-exec-horizon", type=int, default=10, help="RTC execution_horizon steps (default: 10)")
@@ -445,6 +448,10 @@ def main():
         rtc_exec_horizon=args.rtc_exec_horizon,
         f_exec_hz=args.f_exec_hz,
     )
+    if args.num_steps > 0:
+        executor_node.policy.config.num_steps = args.num_steps
+        executor_node.policy.model.config.num_steps = args.num_steps
+        executor_node.get_logger().info(f"flow-matching num_steps = {args.num_steps}")
 
     period = 1.0 / args.rate_hz
     executor_node.get_logger().info(

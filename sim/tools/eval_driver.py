@@ -35,19 +35,31 @@ ARM = [f"fr3_joint{i}" for i in range(1, 8)]
 
 
 class Writer:
-    def __init__(self, path, size, fps=8):
+    """Real-time mp4: each picture is held until the next one arrives, so 1 s of video = 1 s of the attempt (the live cameras
+    deliver ~6-7 irregular pictures/s; writing them back to back at a fixed rate made the video run fast and stutter)."""
+    def __init__(self, path, size, fps=15):
         import av
 
         self.c = av.open(str(path), "w")
         self.s = self.c.add_stream("libx264", rate=fps)
         self.s.width, self.s.height, self.s.pix_fmt = size[0], size[1], "yuv420p"
         self.s.options = {"crf": "24", "preset": "fast"}
+        self.fps, self.n, self.last = fps, 0, None
 
-    def add(self, rgb):
+    def _put(self, rgb):
         import av
 
         for p in self.s.encode(av.VideoFrame.from_ndarray(rgb, format="rgb24")):
             self.c.mux(p)
+        self.n += 1
+
+    def add(self, rgb, t):
+        """rgb shown from time t (s since the attempt started)."""
+        while self.last is not None and self.n < int(t * self.fps):
+            self._put(self.last)
+        self.last = rgb
+        if self.n <= int(t * self.fps):
+            self._put(rgb)
 
     def close(self):
         for p in self.s.encode():
@@ -219,7 +231,7 @@ def main():
                 s = twin.latest_status() or {}
                 txt = f"seed {seed}  t={time.time() - t0:4.1f}s  gate={s.get('gate', '?')}  gripper={s.get('gripper_mm', '?')}mm  chunks={st['chunks'] - chunks0}" + (f"  step: {step_name}" if tracker is not None else "")
                 img = compose(st["wrist"], st["over"], txt)
-                wr.add(img)
+                wr.add(img, time.time() - t0)
                 frames.append(img)
         wr.close()
         set_mode("PAUSED")
