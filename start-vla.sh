@@ -18,7 +18,7 @@ fi
 
 # PYTHONPATH below: .pylib is a transformers 5.5.x overlay (lerobot 0.6.1 needs <5.6; see the Dockerfile note)
 TTY=-i; [ -t 0 ] && [ -t 1 ] && TTY=-it    # a command can be passed: ./start-vla.sh bash -c "..."
-docker run $TTY --rm --name fr3_vla \
+docker run $TTY --rm --name "${VLA_NAME:-fr3_vla}" \
   --gpus all \
   --privileged \
   --network=host --ipc=host \
