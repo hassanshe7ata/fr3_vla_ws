@@ -23,6 +23,7 @@ VLA <-> CRISP (gp_control/ASU-FR3) Integration Bridge & Correction Node:
 """
 
 import argparse
+import os
 import time
 import numpy as np
 
@@ -46,6 +47,8 @@ ARM_JOINT_NAMES = [
     "fr3_joint7",
 ]
 
+# FR3 joint velocity limits (rad/s): 2.62 for joints 1-4, 5.26 for joints 5-7 (the ASU safety gate trips above 70 % of these)
+ARM_VEL_LIMITS = np.array([2.62, 2.62, 2.62, 2.62, 5.26, 5.26, 5.26], dtype=np.float32)
 GRIP_FORCE_N = 20.0   # N per finger when closing (the twin's scripted task uses 20)
 
 # FR3 joint position limits [min, max] in radians (from joint_limits.yaml / URDF)
@@ -64,12 +67,15 @@ ARM_JOINT_LIMITS = np.array(
 
 
 class VlaCrispBridgeNode(Node):
-    def __init__(self, f_exec_hz: float = 30.0, mode: str = "trajectory", blend_steps: int = 8, gripper: str = "actions"):
+    def __init__(self, f_exec_hz: float = 30.0, mode: str = "trajectory", blend_steps: int = 8, gripper: str = "actions", speed_frac: float = 0.0):
         super().__init__("vla_crisp_bridge")
         self.f_exec_hz = f_exec_hz
         self.mode = mode
         self.blend_steps = max(0, int(blend_steps))
         self.gripper_mode = gripper
+        self.speed_frac = float(speed_frac)           # 0 = off (lab behaviour); e.g. 0.6 = never ask for more than 60 % of a joint's velocity limit
+        self._q_now: np.ndarray | None = None
+        self.create_subscription(JointState, "/joint_states", self._on_joint_state, 10)
         self._last_grip_closed: bool | None = None
         self._prev_arm_traj: np.ndarray | None = None
         self._prev_dispatch_t: float | None = None
@@ -110,6 +116,22 @@ class VlaCrispBridgeNode(Node):
             f"blend_steps={self.blend_steps}). "
             "Bridging /vla/action_chunk -> CRISP FR3 controllers (via safety_gate)."
         )
+
+    def _on_joint_state(self, msg: JointState):
+        idx = {n: i for i, n in enumerate(msg.name)}
+        if all(n in idx for n in ARM_JOINT_NAMES):
+            self._q_now = np.array([msg.position[idx[n]] for n in ARM_JOINT_NAMES], dtype=np.float32)
+
+    def _time_parametrize(self, arm_traj: np.ndarray) -> np.ndarray:
+        """Times from start (s) for each point. Normal: one step = 1/f_exec. With --speed-limit-frac: the current joint state is the
+        starting point and every segment takes at least as long as its fastest joint needs to stay under frac x its velocity limit,
+        so a noisy or offset chunk is executed slower instead of being rejected by the safety gate (the gate itself is untouched)."""
+        dt = 1.0 / self.f_exec_hz
+        if self.speed_frac <= 0 or self._q_now is None:
+            return (np.arange(len(arm_traj)) + 1) * dt
+        pts = np.vstack([self._q_now[None, :], arm_traj])
+        need = (np.abs(np.diff(pts, axis=0)) / (self.speed_frac * ARM_VEL_LIMITS)).max(axis=1)   # seconds each segment needs
+        return np.cumsum(np.maximum(need, dt))
 
     def _on_traj_goal_response(self, chunk_id: int, future):
         try:
@@ -209,10 +231,11 @@ class VlaCrispBridgeNode(Node):
             # Leave stamp at 0 so joint_trajectory_controller executes immediately
             jt.joint_names = ARM_JOINT_NAMES
             dt_step = 1.0 / self.f_exec_hz
+            times = self._time_parametrize(arm_traj)
             for step_i in range(n_valid):
                 pt = JointTrajectoryPoint()
                 pt.positions = [float(x) for x in arm_traj[step_i]]
-                t_from_start = (step_i + 1) * dt_step
+                t_from_start = float(times[step_i])
                 sec = int(t_from_start)
                 nanosec = int((t_from_start - sec) * 1e9)
                 pt.time_from_start = Duration(sec=sec, nanosec=nanosec)
@@ -278,12 +301,14 @@ def main():
         default="trajectory",
         help="'trajectory' sends FollowJointTrajectory goals to /safety_gate/follow_joint_trajectory + lookahead to /target_joint; 'target_joint' publishes only to /target_joint (for joint_impedance_controller via safety_gate)",
     )
+    parser.add_argument("--speed-limit-frac", type=float, default=float(os.environ.get("VLA_SPEED_LIMIT_FRAC", "0")),
+                        help="0 = off. e.g. 0.6: stretch the chunk's timing so no joint is asked for more than this fraction of its velocity limit (slower, never rejected for speed)")
     parser.add_argument("--gripper", choices=["actions", "crisp"], default="actions",
                         help="'actions': /franka_gripper/gripper_action (digital twin, franka_ros2); 'crisp': legacy crisp_py hand adapter topic")
     args, ros_args = parser.parse_known_args()
 
     rclpy.init(args=ros_args)
-    node = VlaCrispBridgeNode(f_exec_hz=args.f_exec_hz, mode=args.mode, blend_steps=args.blend_steps, gripper=args.gripper)
+    node = VlaCrispBridgeNode(f_exec_hz=args.f_exec_hz, mode=args.mode, blend_steps=args.blend_steps, gripper=args.gripper, speed_frac=args.speed_limit_frac)
     try:
         rclpy.spin(node)
     except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):

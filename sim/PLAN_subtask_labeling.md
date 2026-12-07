@@ -19,6 +19,12 @@ are training data, not just documentation. Applies to sim episodes now and to re
 | B. LeRobot annotation pipeline (VLM) | Contact sheets (we already write one per episode: `data/verify/<ep>/contact_sheet.jpg`) -> VLM -> `subtask` rows | GPU + a VLM download | works on real episodes where rules do not exist |
 | C. Manual / Claude review | Open each episode's contact sheet / preview.mp4 and write the boundaries | human time | good for the first ~10 episodes and for checking A and B |
 
+## Update 7 Dec 2026: how the labels reach SmolVLA (checked in lerobot 0.6.1)
+`lerobot-train` for SmolVLA does NOT use the `subtask` columns: the recipe/renderer machinery exists (`configs/recipe.py`, `datasets/language_render.py`: `${subtask}` bound to
+`active_at(t, style=subtask)`) but the train path never loads a recipe and `batch_processor.py` drops `language_persistent`. Dependable route: give every frame its own **task string**
+(`task_index` is per frame in the v3 format): "<global instruction>. Step: <sub-task>", written by a labeller into a new dataset. Inference needs the current sub-task too: a step tracker
+using the same rules as route A (gripper width, hand height, peg height / distance to the hole) feeds it live, so no VLM is needed at run time. Route A first (owner confirmed labels are needed).
+
 ## Proposed steps
 1. Define the stage vocabulary once, in `core/vla_core/schema.py` (shared by sim and reality, like the joint order).
 2. Route A for sim episodes (`sim/tools/label_rules.py`): boundaries + a short instruction per stage, with a check that stages are

@@ -25,3 +25,11 @@ REPO_ID = "hassan/fr3_peg_in_hole"
 # SmolVLA fine-tuning: our two cameras go into the base model's first two camera slots, the third slot is an empty camera
 SMOLVLA_BASE = "lerobot/smolvla_base"
 SMOLVLA_CAMERA_MAP = {VIDEO_KEYS["overhead"]: "observation.images.camera1", VIDEO_KEYS["wrist"]: "observation.images.camera2"}
+
+# Starting checkpoints for fine-tuning (only these; the owner chose Arangol18 as the default, never full fine-tuning, VLM always frozen)
+FRANKA_BASE = "Arangol18/franka-lift-bottle-smolvla-base-60k"      # Franka, state 8, action 8 (absolute joint angles + gripper), cams frontview/wrist_camera
+BASES = {
+    FRANKA_BASE: {"camera_map": {VIDEO_KEYS["overhead"]: "observation.images.frontview", VIDEO_KEYS["wrist"]: "observation.images.wrist_camera"}, "empty_cameras": 0},
+    SMOLVLA_BASE: {"camera_map": SMOLVLA_CAMERA_MAP, "empty_cameras": 1},
+    "lerobot/smolvla_libero": {"camera_map": SMOLVLA_CAMERA_MAP, "empty_cameras": 0},
+}
