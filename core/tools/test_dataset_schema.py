@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check("two episodes appended by resume", back.meta.total_episodes == 2 and back.meta.total_frames == 2 * n,
           f"{back.meta.total_episodes} episodes, {back.meta.total_frames} frames")
     item = back[3]
-    check("round trip shapes", tuple(item["observation.state"].shape) == (8,) and tuple(item["observation.images.wrist"].shape) == (3, 256, 256))
+    check("round trip shapes", tuple(item["observation.state"].shape) == (8,) and tuple(item["observation.images.wrist"].shape) == (3, *schema.IMAGE_SIZE))
     check("action[t] == state[t+1]", np.allclose(back[3]["action"].numpy(), back[4]["observation.state"].numpy(), atol=1e-6))
     check("task stored", item["task"] == "test task")
 sys.exit(1 if fails else 0)

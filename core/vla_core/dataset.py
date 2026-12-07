@@ -43,7 +43,7 @@ def check_arrays(states, actions, overhead, wrist):
 
 
 def append_episode(ds, states, actions, overhead, wrist, task):
-    """states, actions (N,8) float32; overhead, wrist (N,256,256,3) uint8; task str. Returns the number of frames."""
+    """states, actions (N,8) float32; overhead, wrist (N,*IMAGE_SIZE,3) uint8 (letterboxed by resize_rgb); task str. Returns the number of frames."""
     check_arrays(states, actions, overhead, wrist)
     for t in range(len(states)):
         ds.add_frame({"observation.state": states[t].astype(np.float32), "action": actions[t].astype(np.float32),

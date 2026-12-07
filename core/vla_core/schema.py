@@ -13,7 +13,8 @@ ACTION_DIM = STATE_DIM                      # action[t] = state[t+1] (the last r
 # Cameras: topics every stack (sim replay, live renderer, RealSense) must publish, rgb8
 TOPIC_WRIST = "/camera/d405/color/image_raw"        # real D405 may publish .../image_rect_raw: the observation latch accepts both
 TOPIC_OVERHEAD = "/camera/d435/color/image_raw"
-IMAGE_SIZE = (256, 256)                     # (height, width) every camera image is stretched to (bilinear, no aspect keep)
+IMAGE_SIZE = (512, 512)                     # (height, width) every camera image is letterboxed to (aspect kept, pad top/left = SmolVLA's
+                                            # resize_imgs_with_padding). Was (256, 256) stretched until 2026-12-07 (datasets *_256).
 
 # LeRobot dataset
 FPS = 30

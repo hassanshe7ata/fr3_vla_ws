@@ -32,7 +32,8 @@ from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
 
 # Shared with every recorder and the dataset writer: core/vla_core (one definition, sim and reality)
 from vla_core.qos import image_qos                           # noqa: E402
-from vla_core.preprocess import imgmsg_to_rgb_numpy       # noqa: E402,F401
+from vla_core.preprocess import imgmsg_to_rgb_numpy, resize_rgb   # noqa: E402,F401
+from vla_core.schema import IMAGE_SIZE                     # noqa: E402
 from vla_core.schema import JOINT_NAMES as FR3_JOINT_NAMES  # noqa: E402,F401
 
 
@@ -289,8 +290,7 @@ class VlaExecutor(Node):
         self.get_logger().info("Running 3 CUDA warmup passes (a cold torch.compile cache makes the first one take minutes)...")
         raw_obs = {}
         for k in self.img_keys:
-            c, h, w = self.policy.config.input_features[k].shape
-            raw_obs[k] = torch.rand((1, c, h, w), dtype=torch.float32)
+            raw_obs[k] = torch.rand((1, 3, *IMAGE_SIZE), dtype=torch.float32)   # the shape inference will see (CUDA graphs are shape-specific)
         raw_obs["observation.state"] = torch.zeros((1, self.state_dim), dtype=torch.float32)
         raw_obs["task"] = "warmup"
         batch = self.preprocessor(raw_obs)
@@ -301,11 +301,11 @@ class VlaExecutor(Node):
         self.get_logger().info("Warmup complete.")
 
     def _rgb_to_tensor(self, rgb: np.ndarray) -> torch.Tensor:
-        """Convert (H, W, 3) uint8 numpy array to (1, 3, H_target, W_target) float32 tensor in [0, 1]."""
-        t = torch.from_numpy(rgb).permute(2, 0, 1).unsqueeze(0).to(dtype=torch.float32) / 255.0
-        if tuple(t.shape[2:]) != tuple(self.target_hw):
-            t = F.interpolate(t, size=self.target_hw, mode="bilinear", align_corners=False)
-        return t
+        """(H, W, 3) uint8 -> (1, 3, 512, 512) float32 in [0, 1] through the SAME letterbox the recorders write into the dataset
+        (vla_core.preprocess.resize_rgb). Never resize here on its own: before 2026-12-07 this stretched to the checkpoint's
+        480x640 while the dataset held 256x256 squares, so the policy saw different pictures live than in training."""
+        rgb = resize_rgb(rgb)
+        return torch.from_numpy(rgb).permute(2, 0, 1).unsqueeze(0).to(dtype=torch.float32) / 255.0
 
     def inference_step(self) -> bool:
         ready, reason, snap = self.latch.get_ready_snapshot()

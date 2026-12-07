@@ -107,11 +107,12 @@ def load_offline_snapshot(snap_dir: str):
     return img435, img405, q
 
 
-def rgb_to_tensor(rgb: np.ndarray, target_hw: tuple[int, int]) -> torch.Tensor:
-    t = torch.from_numpy(rgb).permute(2, 0, 1).unsqueeze(0).to(dtype=torch.float32) / 255.0
-    if tuple(t.shape[2:]) != tuple(target_hw):
-        t = F.interpolate(t, size=target_hw, mode="bilinear", align_corners=False)
-    return t
+def rgb_to_tensor(rgb: np.ndarray, target_hw=None) -> torch.Tensor:
+    """Same letterbox as the recorders and local_vla_node (vla_core.preprocess.resize_rgb); target_hw is ignored (kept for callers)."""
+    import sys as _sys
+    _sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "core"))
+    from vla_core.preprocess import resize_rgb
+    return torch.from_numpy(resize_rgb(rgb)).permute(2, 0, 1).unsqueeze(0).to(dtype=torch.float32) / 255.0
 
 
 def run_pass(policy, preprocessor, postprocessor, img_keys, state_dim, target_hw, d435, d405, q, task: str, seed: int):

@@ -6,7 +6,7 @@ state and /replay/status ROW; this node stores exactly one frame per row (matche
 and, at DONE, appends the whole episode to the LeRobotDataset (created or resumed) and exits. Nothing but the dataset is
 written: no .npz, no pictures.
 
-  camera1 / observation.images.overhead = /camera/d435/color/image_raw (256x256, like dataset_recorder_node)
+  camera1 / observation.images.overhead = /camera/d435/color/image_raw (512x512 letterboxed, vla_core.preprocess.resize_rgb)
   camera2 / observation.images.wrist    = /camera/d405/color/image_raw
   observation.state = 8 values (7 joints + fr3_finger_joint1);  action[t] = state[t+1] (last: itself)
   task              = the episode's `task` string (from the states file), else --task
