@@ -12,10 +12,10 @@ Skip non-standard evaluation.** Nothing here runs while stage 2 renders (GPU and
 
 ## 1. Starting checkpoint: Arangol18 (metadata checked, weights not yet downloaded)
 Franka, state 8, action 8, 60k steps; **action[0:7] are absolute joint angles with statistics close to ours** (joint 4 mean -2.36 vs -2.41, joint 6 2.18 vs 2.43).
-Known differences to handle at the first run: (a) its gripper action is 0-255 and its gripper state is -1..1, ours is finger metres 0-0.04: the gripper dimension is re-learned,
-the other 7 start already in the right space; (b) its config lists `observation.environment_state` (8), our dataset has none: strip it from the config or feed zeros (SmolVLA's model
-only uses `observation.state` and images; to be confirmed on the first run); (c) cameras `frontview`/`wrist_camera` at 480x640 (we map overhead -> frontview, wrist -> wrist_camera at 256x256);
-(d) no licence stated: fine for a private experiment, to be settled before a lab deliverable. Mapping lives in `vla_core.schema.BASES`; `finetune_smolvla.py` now defaults to this base.
+Differences to handle at the first run: (a) **gripper**: the policy does not have to learn "how much" - the bridge only sends open or close (finger above/below 15 mm, fixed 20 N, stops on the object mechanically); our data is
+already two-level (~30 mm open, ~12 mm holding the peg); Arangol18's 0-255 gripper scale is simply re-learned. A small hysteresis in the bridge (close below 13 mm, open above 17 mm) would stop flicker near the threshold (to add);
+(b) `observation.environment_state` (type ENV, 8 values) is NOT a camera: its statistics are identical to `observation.state` (the robot state stored twice) and SmolVLA's code never reads it, so it is stripped or ignored;
+(c) the two cameras are `frontview` and `wrist_camera` (480x640 there; we map overhead -> frontview, wrist -> wrist_camera at 256x256). Licence: not an issue (owner). Mapping lives in `vla_core.schema.BASES`; `finetune_smolvla.py` defaults to this base.
 
 ## 2. Training (LoRA, action head only)
 `finetune_smolvla.py` is LoRA-only: rank 16 on the action expert's q/v and the state/action projections (0.74 M trainable parameters with LeRobot's defaults, VLM untouched); a custom
@@ -40,4 +40,4 @@ the recorded states (route A, exact in sim); the same rules later run live as th
 (baseline), (2) relabel the dataset per frame, fine-tune again, compare closed-loop success.
 
 ## 6. For the owner
-Checkpoint licence; whether to generate more varied episodes after the first result; what `--speed-limit-frac` value you want to try (0.6 suggested).
+Whether to generate more varied episodes after the first result; what `--speed-limit-frac` value you want to try (0.6 suggested).
