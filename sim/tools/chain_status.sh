@@ -10,7 +10,7 @@ for r in v1 v2; do
   line=$(tr '\r' '\n' < "$f" | grep -E "Training: +[0-9]+%" | tail -1 | sed -E 's/INFO.*//' | cut -c1-90)
   loss=$(tr '\r' '\n' < "$f" | grep -oE "step:[0-9]+ smpl:[^ ]+ ep:[^ ]+ epch:[^ ]+ loss:[0-9.]+" | tail -1 | sed -E 's/ smpl.*loss:/  loss:/')
   done_=$(grep -c "End of training" "$f")
-  echo "-- training $r: ${line:-not started}  [${loss:-no loss yet}]  $([ "$done_" -gt 0 ] && echo FINISHED)"
+  echo "-- training $r: ${line:-not started}  [last logged: ${loss:-none yet}]  $([ "$done_" -gt 0 ] && echo FINISHED)"
 done
 for n in lora_v1_plain lora_v2_steps; do
   f=logs/eval_$n.log; [ -f "$f" ] || continue
