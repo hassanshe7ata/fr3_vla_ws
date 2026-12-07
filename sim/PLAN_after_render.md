@@ -12,8 +12,10 @@ Skip non-standard evaluation.** Nothing here runs while stage 2 renders (GPU and
 
 ## 1. Starting checkpoint: Arangol18 (metadata checked, weights not yet downloaded)
 Franka, state 8, action 8, 60k steps; **action[0:7] are absolute joint angles with statistics close to ours** (joint 4 mean -2.36 vs -2.41, joint 6 2.18 vs 2.43).
-Differences to handle at the first run: (a) **gripper**: the policy does not have to learn "how much" - the bridge only sends open or close (finger above/below 15 mm, fixed 20 N, stops on the object mechanically); our data is
-already two-level (~30 mm open, ~12 mm holding the peg); Arangol18's 0-255 gripper scale is simply re-learned. A small hysteresis in the bridge (close below 13 mm, open above 17 mm) would stop flicker near the threshold (to add);
+Differences to handle at the first run: (a) **gripper**: the policy does not have to learn "how much" - the bridge only sends open or close (fixed 20 N, stops on the object mechanically). Every episode now starts with the hand open **60 mm** (the twin opens it after each
+start and only then reports READY: new state INITIALIZING, `gripper_mm` in `/twin/status`); the scripted demonstrator opens to 60 mm only. The bridge decides open/close per finger with a dead zone built for parts up to **40 mm**:
+holding a 40 mm part = 20 mm per finger, open 60 mm = 30 mm, so it closes below 23 mm, opens above 27 mm and keeps the previous command in between (`vla_core.schema.GRIP_*`; the old single threshold of 15 mm would have dropped a 40 mm part).
+Noted, not fixed (owner): the bridge's open command goes to the full 80 mm, openings between 60 and 80 mm are not required. Arangol18's 0-255 gripper scale is simply re-learned;
 (b) `observation.environment_state` (type ENV, 8 values) is NOT a camera: its statistics are identical to `observation.state` (the robot state stored twice) and SmolVLA's code never reads it, so it is stripped or ignored;
 (c) the two cameras are `frontview` and `wrist_camera` (480x640 there; we map overhead -> frontview, wrist -> wrist_camera at 256x256). Licence: not an issue (owner). Mapping lives in `vla_core.schema.BASES`; `finetune_smolvla.py` defaults to this base.
 
@@ -31,7 +33,7 @@ The gate (ASU-FR3, pinned, the same logic as on the real arm) rejects a chunk ab
 chunk steps are 33 ms apart, so 0.06 rad of jitter looks like 1.8 rad/s, and a first target 0.24 rad from the current state looks like 12 rad/s at t=20 ms. Loosening the gate in the twin would make sim
 behave differently from the lab and teach the policy a speed it cannot use on the real arm. Instead the bridge got `--speed-limit-frac F` (off by default; unit-checked offline: a 0.24 rad first
 step now takes 0.15 s at exactly 0.6 x limit): it starts from the current joint state and stretches only the segments that are too fast, so a noisy chunk runs slower instead of being refused.
-To test with the twin once the render is done (`test_twin_bridge.py`, then a closed-loop run).
+To test with the twin once the render is done (`test_twin_bridge.py`, then a closed-loop run). Also to test then: the INITIALIZING step (hand 60 mm at READY after `reset`), and the new gripper thresholds in `test_twin_bridge.py` (offline logic already checked).
 
 ## 5. Sub-task labels (needed): see `sim/PLAN_subtask_labeling.md`
 Mechanism that works with stock `lerobot-train`: **per-frame task strings** (LeRobot v3 stores `task_index` per frame): task = "<global instruction>. Step: <current sub-task>".

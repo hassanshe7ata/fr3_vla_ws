@@ -33,3 +33,12 @@ BASES = {
     SMOLVLA_BASE: {"camera_map": SMOLVLA_CAMERA_MAP, "empty_cameras": 1},
     "lerobot/smolvla_libero": {"camera_map": SMOLVLA_CAMERA_MAP, "empty_cameras": 0},
 }
+
+# Gripper decision for the bridge (per-finger position in metres: 0 closed, 0.04 = 80 mm gap, fully open).
+# The scripted demonstrator opens to 60 mm (0.030 per finger); parts up to 40 mm wide stop the fingers at 0.020. The switch point must
+# sit between those two, with a dead zone so a noisy policy output cannot make the hand open and close repeatedly.
+GRIP_OPEN_DEMO_M = 0.030          # 60 mm gap: the demonstrator's open width and the initial pose of every episode
+GRIP_MAX_PART_HOLD_M = 0.020      # a 40 mm part held between the fingers
+GRIP_CLOSE_BELOW_M = 0.023        # below this: close (20 N, stops on the part)
+GRIP_OPEN_ABOVE_M = 0.027         # above this: open; in between: keep the previous command
+# Note (not fixed on purpose): the bridge's open command goes to the full 80 mm; openings between 60 and 80 mm are not required.

@@ -22,10 +22,15 @@ VLA <-> CRISP (gp_control/ASU-FR3) Integration Bridge & Correction Node:
        /gripper/gripper_position_controller/commands (threshold 0.5 in crisp_py_franka_hand_adapter).
 """
 
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))        # core/: vla_core
 import argparse
 import os
 import time
 import numpy as np
+
+from vla_core.schema import GRIP_CLOSE_BELOW_M, GRIP_OPEN_ABOVE_M
 
 import rclpy
 from rclpy.action import ActionClient
@@ -67,12 +72,14 @@ ARM_JOINT_LIMITS = np.array(
 
 
 class VlaCrispBridgeNode(Node):
-    def __init__(self, f_exec_hz: float = 30.0, mode: str = "trajectory", blend_steps: int = 8, gripper: str = "actions", speed_frac: float = 0.0):
+    def __init__(self, f_exec_hz: float = 30.0, mode: str = "trajectory", blend_steps: int = 8, gripper: str = "actions", speed_frac: float = 0.0,
+                 grip_close_below: float = GRIP_CLOSE_BELOW_M, grip_open_above: float = GRIP_OPEN_ABOVE_M):
         super().__init__("vla_crisp_bridge")
         self.f_exec_hz = f_exec_hz
         self.mode = mode
         self.blend_steps = max(0, int(blend_steps))
         self.gripper_mode = gripper
+        self.grip_close_below, self.grip_open_above = float(grip_close_below), float(grip_open_above)
         self.speed_frac = float(speed_frac)           # 0 = off (lab behaviour); e.g. 0.6 = never ask for more than 60 % of a joint's velocity limit
         self._q_now: np.ndarray | None = None
         self.create_subscription(JointState, "/joint_states", self._on_joint_state, 10)
@@ -116,6 +123,17 @@ class VlaCrispBridgeNode(Node):
             f"blend_steps={self.blend_steps}). "
             "Bridging /vla/action_chunk -> CRISP FR3 controllers (via safety_gate)."
         )
+
+    def _grip_decision(self, value: float) -> bool:
+        """True = closed. Hysteresis: below grip_close_below close, above grip_open_above open, in between keep the previous command
+        (first call: nearest side). Defaults sit between 'holding a 40 mm part' (0.020 per finger) and 'open 60 mm' (0.030)."""
+        if value < self.grip_close_below:
+            return True
+        if value > self.grip_open_above:
+            return False
+        if self._last_grip_closed is None:
+            return value < 0.5 * (self.grip_close_below + self.grip_open_above)
+        return self._last_grip_closed
 
     def _on_joint_state(self, msg: JointState):
         idx = {n: i for i, n in enumerate(msg.name)}
@@ -264,7 +282,7 @@ class VlaCrispBridgeNode(Node):
 
         # 4. Publish gripper command to CRISP's crisp_py_franka_hand_adapter
         #    (<= 0.5 closes gripper, > 0.5 opens gripper)
-        grip_closed = bool(gripper_val < 0.015)
+        grip_closed = self._grip_decision(gripper_val)
         if grip_closed != self._last_grip_closed:
             if self.gripper_mode == "crisp":
                 crisp_grip = Float64MultiArray()
@@ -303,12 +321,15 @@ def main():
     )
     parser.add_argument("--speed-limit-frac", type=float, default=float(os.environ.get("VLA_SPEED_LIMIT_FRAC", "0")),
                         help="0 = off. e.g. 0.6: stretch the chunk's timing so no joint is asked for more than this fraction of its velocity limit (slower, never rejected for speed)")
+    parser.add_argument("--grip-close-below", type=float, default=GRIP_CLOSE_BELOW_M, help="per-finger metres: below this the bridge closes (default 0.023)")
+    parser.add_argument("--grip-open-above", type=float, default=GRIP_OPEN_ABOVE_M, help="per-finger metres: above this it opens; in between it keeps the previous command (default 0.027)")
     parser.add_argument("--gripper", choices=["actions", "crisp"], default="actions",
                         help="'actions': /franka_gripper/gripper_action (digital twin, franka_ros2); 'crisp': legacy crisp_py hand adapter topic")
     args, ros_args = parser.parse_known_args()
 
     rclpy.init(args=ros_args)
-    node = VlaCrispBridgeNode(f_exec_hz=args.f_exec_hz, mode=args.mode, blend_steps=args.blend_steps, gripper=args.gripper, speed_frac=args.speed_limit_frac)
+    node = VlaCrispBridgeNode(f_exec_hz=args.f_exec_hz, mode=args.mode, blend_steps=args.blend_steps, gripper=args.gripper, speed_frac=args.speed_limit_frac,
+                                 grip_close_below=args.grip_close_below, grip_open_above=args.grip_open_above)
     try:
         rclpy.spin(node)
     except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
