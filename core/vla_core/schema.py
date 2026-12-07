@@ -21,3 +21,7 @@ VIDEO_KEYS = {"overhead": "observation.images.overhead",   # D435
               "wrist": "observation.images.wrist"}         # D405
 DEFAULT_TASK = "pick up the red peg and insert it into the blue hole"
 REPO_ID = "hassan/fr3_peg_in_hole"
+
+# SmolVLA fine-tuning: our two cameras go into the base model's first two camera slots, the third slot is an empty camera
+SMOLVLA_BASE = "lerobot/smolvla_base"
+SMOLVLA_CAMERA_MAP = {VIDEO_KEYS["overhead"]: "observation.images.camera1", VIDEO_KEYS["wrist"]: "observation.images.camera2"}

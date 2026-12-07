@@ -40,3 +40,4 @@ docs/
 .idea/
 .pylib/
 .cache/
+logs/

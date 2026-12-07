@@ -91,6 +91,28 @@ Run the included portable launcher. It joins the digital twin's ROS network (dom
      `lerobot/smolvla_base` (6-DoF SO-100 head) the gate rejected all 43 chunks (joint speed 7-9 rad/s, or outside the joint range), so
      the arm never moved: expected until the policy is fine-tuned on sim data. Inference took 482 ms on an idle A10G (`core/tools/bench_smolvla.py`)
      and a median 734 ms with Isaac rendering on the same GPU, far from the 5 Hz (200 ms) in this README (that figure came from an RTX 4070).
+   - **Inference speed (7 Dec 2026):** eager SmolVLA is CPU-launch-bound (~32,000 tiny kernels, 72 ms of real GPU time in a 300 ms pass).
+     `torch.compile(mode="reduce-overhead")` (CUDA graphs) gives **53 ms** on an idle A10G (max chunk difference 0.037 vs eager, chunk std 0.305)
+     and **100 ms median / 120 ms p95 in the live closed loop** with Isaac rendering beside it (was 734 ms); the chunk rate is then set by the 5 Hz loop,
+     not the model. `local_vla_node.py --compile MODE` (default from `VLA_COMPILE`, which `start-vla.sh` sets); ignored with `--rtc`. First start compiles ~5 min,
+     later starts ~100 s thanks to `.cache/` (git-ignored, 97 MB; `TORCHINDUCTOR_CACHE_DIR`). Fewer flow-matching steps also help (5 steps: 183 ms eager, 3 steps: 133 ms)
+     but change the output (diff 0.09 / 0.19), so 10 steps are kept. Measure with `core/tools/bench_smolvla_profile.py`, `bench_smolvla_variants.py`, `bench_smolvla_compile.py`.
+   - **Fine-tuning workflow (tested on 3 episodes):**
+     1. `sim/tools/generate_episodes.sh --seeds "1 2 3 ..."` (twin up): per seed resets the twin, runs the scripted demonstrator while `vla rec-states`
+        records (about 1.3 min per seed), then (or `--stage2-only` later, twin stopped) replays each SUCCESSFUL episode in Isaac and records it into
+        `data/lerobot_dataset` with automatic verification (about 4-5 min per episode at ~5 frames/s). Failed or gate-tripped demos are skipped;
+        `data/rendered.json` remembers what is already in the dataset. Log: `logs/generate.log`.
+     2. Check the episodes: `data/verify/<episode>/contact_sheet.jpg`. Remove a bad one with `lerobot-edit-dataset ... --new_root NEW --operation.type delete_episodes
+        --operation.episode_indices "[i]"` (in-place deletion fails on lerobot 0.6.1: write a new dataset and swap the folders).
+     3. `python3 core/train/finetune_smolvla.py --steps N --batch-size B [--eval-split F] --output-dir DIR`: base `lerobot/smolvla_base`, only the
+        100M-parameter action expert trains (~2-3 steps/s at batch 8-16 on the A10G; 1.3 GB per checkpoint, so saved only at the end). The wrapper
+        maps overhead/wrist to camera1/camera2 + one empty camera and **fixes each saved config.json**: lerobot keeps the base model's 6-value
+        state shape although the model trained on our 8 values, which would make the inference node slice the state to 6 against an 8-value normalizer.
+     4. `python3 core/train/check_checkpoint.py DIR/checkpoints/last/pretrained_model`: config dims (8/8), predicted 50x8 chunk, and the offline
+        chunk error against recorded actions next to a hold-still baseline (a 30-step smoke fine-tune is worse than hold-still, as expected).
+     5. Run it: `local_vla_node.py --model-id DIR/checkpoints/last/pretrained_model`. The empty camera makes a different graph, so the first start compiles again
+        (~5 min). Smoke-tested: the fine-tuned checkpoint loads in the live node, chunks 50x8, 110-130 ms.
+     Caveat: `--eval-split` with very few episodes holds out whole episodes (3 episodes, 0.34 -> 1 train / 2 eval) and each eval pass costs ~50 s here; use it with 20+ episodes.
    - **transformers overlay:** lerobot 0.6.1 needs `transformers<5.6`, the image has 5.22 (SmolVLA failed at `past_key_values.crop`).
      `.pylib/` (git-ignored) holds transformers 5.5.4 + tokenizers 0.22.2; `start-vla.sh` puts it first on `PYTHONPATH`. Fix permanently on the next
      image rebuild (the Dockerfile now pins it). Recreate `.pylib`: `pip install --no-deps --target .pylib "transformers>=5.4,<5.6" "tokenizers>=0.22,<=0.23"`.

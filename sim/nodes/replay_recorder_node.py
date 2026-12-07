@@ -132,6 +132,9 @@ def main():
         print(f"VERIFY {verdict} {report['counts']} -> {Path(a.root).parent / 'verify' / info['episode']}", flush=True)
     except Exception as exc:  # noqa: BLE001
         print(f"VERIFY_FAILED {type(exc).__name__}: {exc}", flush=True)
+    done_file = Path(a.root).parent / "rendered.json"            # which states files are already in the dataset (generate_episodes.sh skips them)
+    done = json.loads(done_file.read_text()) if done_file.exists() else []
+    done_file.write_text(json.dumps(sorted(set(done) | {f"{info['episode']}"})))
     print(f"RECORDER_OK {n} frames appended to {a.root} (episodes now {ds.meta.total_episodes})", flush=True)
     status.publish(String(data=json.dumps({"state": "DONE", "rows": n, "verify": verdict, "stamp": time.time()})))
     time.sleep(0.5)
