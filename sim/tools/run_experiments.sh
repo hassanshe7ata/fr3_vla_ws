@@ -4,6 +4,7 @@
 #   setsid nohup sim/tools/run_experiments.sh > logs/experiments_nohup.log 2>&1 < /dev/null &
 # Progress: logs/experiments.log. Needs: data/outputs/lora_v1_plain (training in progress or done), data/lerobot_dataset_steps.
 set -uo pipefail
+EVALS_ONLY=""; [ "${1:-}" = "--evals-only" ] && EVALS_ONLY=1       # training already done: only the two closed-loop evaluations and the summary
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$HERE"; mkdir -p logs
 XL=logs/experiments.log; say() { echo "[$(date '+%m-%d %H:%M:%S')] $*" | tee -a "$XL"; }
@@ -11,13 +12,14 @@ TRAIN_EPS="[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18]"
 EVAL_SEEDS="19 20 21 22 3 12"            # 19-22 never trained on; 3 and 12 were in the training set
 OUT=/root/fr3_vla_ws/data/outputs
 say "chain start"
+M1=$OUT/lora_v1_plain/checkpoints/last/pretrained_model_merged; M2=$OUT/lora_v2_steps/checkpoints/last/pretrained_model_merged
+if [ -z "$EVALS_ONLY" ]; then
 for _ in $(seq 400); do docker ps --format '{{.Names}}' | grep -qx fr3_vla || break; sleep 15; done          # run 1 still training?
-M1=$OUT/lora_v1_plain/checkpoints/last/pretrained_model_merged
 [ -f "data/outputs/lora_v1_plain/checkpoints/last/pretrained_model_merged/model.safetensors" ] || { say "ABORT: run 1 has no merged checkpoint (see logs/train_v1.log)"; exit 1; }
 say "run 1 finished; training run 2 (one-word steps)"
 ./start-vla.sh bash -c "source /opt/ros/jazzy/setup.bash; python3 core/train/finetune_smolvla.py --base /root/fr3_vla_ws/data/bases/arangol18 --profile Arangol18/franka-lift-bottle-smolvla-base-60k --root /root/fr3_vla_ws/data/lerobot_dataset_steps --steps 4000 --batch-size 16 --output-dir $OUT/lora_v2_steps -- --dataset.episodes=$TRAIN_EPS" > logs/train_v2.log 2>&1
-M2=$OUT/lora_v2_steps/checkpoints/last/pretrained_model_merged
 [ -f "data/outputs/lora_v2_steps/checkpoints/last/pretrained_model_merged/model.safetensors" ] || say "WARNING: run 2 has no merged checkpoint (see logs/train_v2.log)"
+fi
 say "eval run 1 (plain instruction)"
 sim/tools/eval_closed_loop.sh --model "$M1" --seeds "$EVAL_SEEDS" --name lora_v1_plain --seconds 60 --speed-limit 0.6 > logs/eval_v1_nohup.log 2>&1
 if [ -f "data/outputs/lora_v2_steps/checkpoints/last/pretrained_model_merged/model.safetensors" ]; then
