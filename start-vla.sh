@@ -31,6 +31,9 @@ docker run $TTY --rm --name fr3_vla \
   -e PYTHONPATH=/root/fr3_vla_ws/.pylib:/root/twin:/root/fr3_vla_ws/core \
   -e PYTHONDONTWRITEBYTECODE=1 \
   -e VLA_IMAGE_QOS=reliable \
+  -e VLA_COMPILE=reduce-overhead \
+  -e TORCHINDUCTOR_CACHE_DIR=/root/fr3_vla_ws/.cache/inductor \
+  -e TRITON_CACHE_DIR=/root/fr3_vla_ws/.cache/triton \
   -e HF_HOME=/root/.cache/huggingface \
   -v /tmp/.X11-unix:/tmp/.X11-unix:rw \
   -v /dev:/dev \

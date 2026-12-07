@@ -12,6 +12,7 @@ import sys as _sys
 from pathlib import Path as _Path
 _sys.path.insert(0, str(_Path(__file__).resolve().parents[1] / "core"))   # vla_core, wherever this is run from
 import argparse
+import os
 import threading
 import time
 import numpy as np
@@ -228,6 +229,7 @@ class VlaExecutor(Node):
         rtc_guidance_weight: float = 10.0,
         rtc_exec_horizon: int = 10,
         f_exec_hz: float = 30.0,
+        compile_mode: str = "off",
     ):
         super().__init__("vla_executor")
         self.latch = latch
@@ -249,6 +251,14 @@ class VlaExecutor(Node):
         self.get_logger().info(f"Loading SmolVLA policy '{model_id}' on {self.device}...")
         self.policy = SmolVLAPolicy.from_pretrained(model_id).to(self.device)
         self.policy.eval()
+
+        # torch.compile (CUDA graphs): 300 ms -> 53 ms per chunk on an A10G (eager is CPU launch-bound: ~32k tiny kernels per pass).
+        # The first start compiles for ~5 min; TORCHINDUCTOR_CACHE_DIR makes later starts fast. Not combined with RTC (autograd guidance).
+        if compile_mode != "off" and self.enable_rtc:
+            self.get_logger().warn("--compile is ignored with --rtc (RTC needs autograd); running eager.")
+        elif compile_mode != "off":
+            self.policy.model.sample_actions = torch.compile(self.policy.model.sample_actions, mode=compile_mode)
+            self.get_logger().info(f"torch.compile enabled (mode='{compile_mode}'): the first passes compile (minutes on a cold cache).")
 
         if self.enable_rtc:
             self.policy.config.rtc_config = RTCConfig(
@@ -276,7 +286,7 @@ class VlaExecutor(Node):
         self._warmup()
 
     def _warmup(self):
-        self.get_logger().info("Running 3 CUDA warmup passes...")
+        self.get_logger().info("Running 3 CUDA warmup passes (a cold torch.compile cache makes the first one take minutes)...")
         raw_obs = {}
         for k in self.img_keys:
             c, h, w = self.policy.config.input_features[k].shape
@@ -415,6 +425,8 @@ def main():
     parser = argparse.ArgumentParser(description="FR3 Local SmolVLA Node")
     parser.add_argument("--model-id", type=str, default="lerobot/smolvla_base")
     parser.add_argument("--rate-hz", type=float, default=5.0)
+    parser.add_argument("--compile", dest="compile_mode", default=os.environ.get("VLA_COMPILE", "off"),
+                        help="torch.compile mode (e.g. reduce-overhead = CUDA graphs, 5.7x faster) or off; default from env VLA_COMPILE")
     parser.add_argument("--max-image-age", type=float, default=0.2)
     parser.add_argument("--rtc", action="store_true", help="Enable native LeRobot Inference-Time RTC inpainting")
     parser.add_argument("--rtc-guidance-weight", type=float, default=10.0, help="RTC max_guidance_weight (default: 10.0)")
@@ -427,6 +439,7 @@ def main():
     executor_node = VlaExecutor(
         latch=latch_node,
         model_id=args.model_id,
+        compile_mode=args.compile_mode,
         enable_rtc=args.rtc,
         rtc_guidance_weight=args.rtc_guidance_weight,
         rtc_exec_horizon=args.rtc_exec_horizon,
