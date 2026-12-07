@@ -17,6 +17,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 import rclpy
+from geometry_msgs.msg import PoseStamped
 from sensor_msgs.msg import Image, JointState
 from std_msgs.msg import Float32MultiArray, String
 from tf2_msgs.msg import TFMessage
@@ -98,8 +99,7 @@ def main():
             p = t.transform.translation
             if t.child_frame_id == "object/peg":
                 st["peg"] = np.array([p.x, p.y, p.z])
-            elif t.child_frame_id.endswith("hand_tcp") or t.child_frame_id in ("fr3_hand_tcp", "fr3_hand"):
-                st["hand"] = np.array([p.x, p.y, p.z])
+            # (robot link transforms in /tf are parent-relative: the hand comes from /current_pose below)
 
     best = __import__("rclpy.qos", fromlist=["x"])
     be = best.QoSProfile(depth=5, reliability=best.ReliabilityPolicy.BEST_EFFORT)
@@ -107,6 +107,7 @@ def main():
     node.create_subscription(Image, TOPIC_OVERHEAD, on_over, image_qos())
     node.create_subscription(JointState, "/franka/joint_states", on_joint, be)
     node.create_subscription(JointState, "/franka_gripper/joint_states", lambda m: st.__setitem__("w", float(sum(m.position[:2]))), be)
+    node.create_subscription(PoseStamped, "/current_pose", lambda m: st.__setitem__("hand", np.array([m.pose.position.x, m.pose.position.y, m.pose.position.z])), be)
     node.create_subscription(TFMessage, "/tf", on_tf, 100)
     node.create_subscription(Float32MultiArray, "/vla/metrics", lambda m: st.__setitem__("metrics", st["metrics"] + 1), 10)
     node.create_subscription(Float32MultiArray, "/vla/action_chunk", lambda m: st.__setitem__("chunks", st["chunks"] + 1), 10)
@@ -230,7 +231,7 @@ def main():
         if a.bridge_log and os.path.exists(a.bridge_log):
             with open(a.bridge_log, errors="ignore") as f:
                 f.seek(log_off)
-                refused = sum(("safety_gate trajectory error" in l) or ("rejected trajectory" in l) for l in f)
+                refused = sum((("safety_gate trajectory error" in l) and ("preempted" not in l)) or ("rejected trajectory" in l) for l in f)
         cls = ("SUCCESS" if final.get("success") else "NEAR_HOLE" if track["min_radial_mm"] < 30 and track["peg_dz"] > 0.02
                else "LIFTED" if track["peg_dz"] > 0.02 else "GRASPED_OR_MOVED" if track["peg_move"] > 0.01
                else "REACHED" if track["min_hand_peg_m"] < 0.05 else "NO_CONTACT")

@@ -52,9 +52,11 @@ def main():
     errs, holds, times = [], [], []
     for i in idx:
         item = ds[int(i)]
-        raw = {"observation.images.camera1": item[VIDEO_KEYS["overhead"]].unsqueeze(0), "observation.images.camera2": item[VIDEO_KEYS["wrist"]].unsqueeze(0),
-               "observation.images.camera3": torch.zeros_like(item[VIDEO_KEYS["overhead"]]).unsqueeze(0),
-               "observation.state": item["observation.state"].unsqueeze(0), "task": item["task"]}
+        keys = [k for k in policy.config.input_features if k.startswith("observation.images")]      # names come from the checkpoint (camera1.. or frontview/wrist_camera)
+        views = [item[VIDEO_KEYS["overhead"]].unsqueeze(0), item[VIDEO_KEYS["wrist"]].unsqueeze(0)]
+        raw = {k: (views[j] if j < 2 else torch.zeros_like(views[0])) for j, k in enumerate(keys)}
+        raw["observation.state"] = item["observation.state"].unsqueeze(0)
+        raw["task"] = item["task"]
         batch = pre(raw)
         torch.cuda.synchronize(); t = time.perf_counter()
         with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16):
