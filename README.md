@@ -86,6 +86,14 @@ Run the included portable launcher. It joins the digital twin's ROS network (dom
      Any dataset episode later: `vla verify --episode N`.
    - Live closed-loop tests (not recording): in the twin project `./run.sh cameras --subframes 1` publishes the two camera topics from the
      running twin at ~8 Hz; `start-vla.sh` sets `VLA_IMAGE_QOS=reliable` (images are 1 MB; best-effort loses UDP fragments). Then `vla in --once`.
+   - **Closed loop (7 Dec 2026, first run):** twin + `./run.sh cameras --subframes 1` + `bash core/launch/run_integrated_system.sh --crisp trajectory`.
+     The loop runs end to end (cameras and joints in, SmolVLA chunks 50x8 out, bridge to the safety gate). With the untrained
+     `lerobot/smolvla_base` (6-DoF SO-100 head) the gate rejected all 43 chunks (joint speed 7-9 rad/s, or outside the joint range), so
+     the arm never moved: expected until the policy is fine-tuned on sim data. Inference took 482 ms on an idle A10G (`core/tools/bench_smolvla.py`)
+     and a median 734 ms with Isaac rendering on the same GPU, far from the 5 Hz (200 ms) in this README (that figure came from an RTX 4070).
+   - **transformers overlay:** lerobot 0.6.1 needs `transformers<5.6`, the image has 5.22 (SmolVLA failed at `past_key_values.crop`).
+     `.pylib/` (git-ignored) holds transformers 5.5.4 + tokenizers 0.22.2; `start-vla.sh` puts it first on `PYTHONPATH`. Fix permanently on the next
+     image rebuild (the Dockerfile now pins it). Recreate `.pylib`: `pip install --no-deps --target .pylib "transformers>=5.4,<5.6" "tokenizers>=0.22,<=0.23"`.
    - Checks: `sim/tools/test_twin_bridge.py` (bridge arm and gripper against the twin).
 
 ### Legacy: Isaac Sim physics + CRISP + SmolVLA (domain 0, FastDDS; needs the old `fastdds_udp.xml` and a matching launcher)

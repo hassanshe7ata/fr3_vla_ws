@@ -16,6 +16,7 @@ if command -v xhost >/dev/null 2>&1 && [ -n "${DISPLAY:-}" ]; then
   xhost +local: >/dev/null 2>&1 || true
 fi
 
+# PYTHONPATH below: .pylib is a transformers 5.5.x overlay (lerobot 0.6.1 needs <5.6; see the Dockerfile note)
 TTY=-i; [ -t 0 ] && [ -t 1 ] && TTY=-it    # a command can be passed: ./start-vla.sh bash -c "..."
 docker run $TTY --rm --name fr3_vla \
   --gpus all \
@@ -27,7 +28,7 @@ docker run $TTY --rm --name fr3_vla \
   -e RMW_IMPLEMENTATION=rmw_cyclonedds_cpp \
   -e ROS_NETWORK_INTERFACE=lo \
   -e CYCLONEDDS_URI=file:///root/twin_config/cyclone_lo.xml \
-  -e PYTHONPATH=/root/twin:/root/fr3_vla_ws/core \
+  -e PYTHONPATH=/root/fr3_vla_ws/.pylib:/root/twin:/root/fr3_vla_ws/core \
   -e PYTHONDONTWRITEBYTECODE=1 \
   -e VLA_IMAGE_QOS=reliable \
   -e HF_HOME=/root/.cache/huggingface \
