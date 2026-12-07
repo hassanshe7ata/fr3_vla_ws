@@ -32,6 +32,7 @@ docker run $TTY --rm --name "${VLA_NAME:-fr3_vla}" \
   -e PYTHONDONTWRITEBYTECODE=1 \
   -e VLA_IMAGE_QOS=reliable \
   -e VLA_COMPILE=reduce-overhead \
+  -e VLA_SPEED_LIMIT_FRAC="${VLA_SPEED_LIMIT_FRAC:-0.6}" \
   -e TORCHINDUCTOR_CACHE_DIR=/root/fr3_vla_ws/.cache/inductor \
   -e TRITON_CACHE_DIR=/root/fr3_vla_ws/.cache/triton \
   -e HF_HOME=/root/.cache/huggingface \
