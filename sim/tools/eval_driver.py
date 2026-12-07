@@ -22,8 +22,10 @@ from std_msgs.msg import Float32MultiArray, String
 from tf2_msgs.msg import TFMessage
 
 sys.path.insert(0, "/root/twin")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "nodes"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "core"))
 from twin_client import TwinClient, TwinError                  # noqa: E402
+from step_tracker import StepTracker                          # noqa: E402
 from vla_core.preprocess import imgmsg_to_rgb_numpy            # noqa: E402
 from vla_core.qos import image_qos                             # noqa: E402
 from vla_core.schema import DEFAULT_TASK, TOPIC_OVERHEAD, TOPIC_WRIST   # noqa: E402
@@ -67,6 +69,7 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--seconds", type=float, default=60.0)
     ap.add_argument("--task", default=DEFAULT_TASK)
+    ap.add_argument("--steps", action="store_true", help="tell the policy the current sub-task (live StepTracker, oracle in sim): \"<task>. Step: <sub-task>\"")
     ap.add_argument("--bridge-log", default=None, help="the bridge's log file, to count chunks the safety gate refused")
     ap.add_argument("--node-wait", type=float, default=900.0, help="seconds to wait for the policy node (cold torch.compile takes ~5 min)")
     a = ap.parse_args()
@@ -103,6 +106,7 @@ def main():
     node.create_subscription(Image, TOPIC_WRIST, on_wrist, image_qos())
     node.create_subscription(Image, TOPIC_OVERHEAD, on_over, image_qos())
     node.create_subscription(JointState, "/franka/joint_states", on_joint, be)
+    node.create_subscription(JointState, "/franka_gripper/joint_states", lambda m: st.__setitem__("w", float(sum(m.position[:2]))), be)
     node.create_subscription(TFMessage, "/tf", on_tf, 100)
     node.create_subscription(Float32MultiArray, "/vla/metrics", lambda m: st.__setitem__("metrics", st["metrics"] + 1), 10)
     node.create_subscription(Float32MultiArray, "/vla/action_chunk", lambda m: st.__setitem__("chunks", st["chunks"] + 1), 10)
@@ -136,15 +140,39 @@ def main():
             st[k] = None
         spin(1.0)
         peg0 = None if st["peg"] is None else st["peg"].copy()
+        tracker = None
+        if a.steps:
+            lay = None
+            for _ in range(60):                                  # the status for THIS seed carries the block position
+                s0 = twin.latest_status() or {}
+                if s0.get("seed") == seed and s0.get("layout"):
+                    lay = s0["layout"]
+                    break
+                spin(0.2)
+            if lay is None or peg0 is None:
+                print(f"EVAL seed {seed}: no layout / peg pose for the step tracker, skipping", flush=True)
+                continue
+            tracker = StepTracker(lay["block_xy"], peg0)
+        step_name, step_time = "approach", {}
         log_off = os.path.getsize(a.bridge_log) if a.bridge_log and os.path.exists(a.bridge_log) else 0
         chunks0, st["vmax"] = st["chunks"], 0.0
         wr = Writer(d / "attempt.mp4", (1116 // 2 * 2, 384))
-        t0, last_n, frames, tick = time.time(), -1, [], 0.0
+        t0, last_n, frames, tick, last_pub, t_prev = time.time(), -1, [], 0.0, 0.0, None
         track = {"peg_dz": 0.0, "peg_move": 0.0, "min_radial_mm": 1e9, "min_hand_peg_m": 1e9, "tripped": 0, "max_depth_mm": -1e9}
         res = {}
         while time.time() - t0 < a.seconds:
-            instr.publish(String(data=a.task)) if int(time.time() * 2) % 2 == 0 else None
             rclpy.spin_once(node, timeout_sec=0.02)
+            if tracker is not None and st.get("w") is not None and st["peg"] is not None:
+                step_name = tracker.update(st["w"], st["peg"])
+                now = time.time()
+                step_time[step_name] = step_time.get(step_name, 0.0) + (now - t_prev if t_prev else 0.0)
+                t_prev = now
+                if time.time() - last_pub > 0.2:
+                    last_pub = time.time()
+                    instr.publish(String(data=tracker.instruction(a.task, step_name)))
+            elif tracker is None and time.time() - last_pub > 0.5:
+                last_pub = time.time()
+                instr.publish(String(data=a.task))
             if st["peg"] is not None and peg0 is not None:
                 track["peg_dz"] = max(track["peg_dz"], float(st["peg"][2] - peg0[2]))
                 track["peg_move"] = max(track["peg_move"], float(np.linalg.norm(st["peg"][:2] - peg0[:2])))
@@ -164,7 +192,7 @@ def main():
             if st["over_n"] != last_n and st["over"] is not None and st["wrist"] is not None:
                 last_n = st["over_n"]
                 s = twin.latest_status() or {}
-                txt = f"seed {seed}  t={time.time() - t0:4.1f}s  gate={s.get('gate', '?')}  gripper={s.get('gripper_mm', '?')}mm  chunks={st['chunks'] - chunks0}"
+                txt = f"seed {seed}  t={time.time() - t0:4.1f}s  gate={s.get('gate', '?')}  gripper={s.get('gripper_mm', '?')}mm  chunks={st['chunks'] - chunks0}" + (f"  step: {step_name}" if tracker is not None else "")
                 img = compose(st["wrist"], st["over"], txt)
                 wr.add(img)
                 frames.append(img)
@@ -190,11 +218,12 @@ def main():
              "chunks": st["chunks"] - chunks0, "chunks_refused_by_gate": refused, "max_joint_speed_rad_s": round(st.get("vmax", 0.0), 2),
              "peg_max_rise_mm": round(1000 * track["peg_dz"], 1), "peg_max_xy_move_mm": round(1000 * track["peg_move"], 1),
              "closest_hand_to_peg_mm": None if track["min_hand_peg_m"] > 1e8 else round(1000 * track["min_hand_peg_m"], 1),
-             "min_peg_to_hole_radial_mm": None if track["min_radial_mm"] > 1e8 else track["min_radial_mm"], "gate_trip_seconds": track["tripped"]}
+             "min_peg_to_hole_radial_mm": None if track["min_radial_mm"] > 1e8 else track["min_radial_mm"], "gate_trip_seconds": track["tripped"], "instruction_mode": "steps" if a.steps else "plain",
+             "seconds_in_step": {k: round(v, 1) for k, v in step_time.items()}}
         (d / "result.json").write_text(json.dumps(r, indent=1))
         results.append(r)
         print(f"EVAL seed {seed}: {cls} | chunks {r['chunks']} (refused by gate {refused}) | peg rose {r['peg_max_rise_mm']} mm, moved {r['peg_max_xy_move_mm']} mm | "
-              f"closest to hole axis {r['min_peg_to_hole_radial_mm']} mm | trips {track['tripped']}", flush=True)
+              f"closest to hole axis {r['min_peg_to_hole_radial_mm']} mm | trips {track['tripped']}" + (f" | steps {r['seconds_in_step']}" if tracker is not None else ""), flush=True)
     (out / "results.json").write_text(json.dumps(results, indent=1))
     print("EVAL_DONE", json.dumps({r["seed"]: r["class"] for r in results}), flush=True)
     return 0

@@ -19,16 +19,7 @@ import sys
 
 import numpy as np
 
-SUBTASKS = {
-    "approach": "move the hand above the red peg",
-    "grasp": "grasp the red peg",
-    "lift": "lift the red peg",
-    "carry": "carry the peg over the blue block",
-    "align": "align the peg with the hole",
-    "insert": "insert the peg into the hole",
-    "release": "release the peg",
-    "retract": "retract the hand",
-}
+SUBTASKS = {"approach": "approaching", "grasp": "grabbing", "lift": "lifting", "carry": "carrying", "align": "aligning", "insert": "inserting", "release": "releasing", "retract": "retracting"}
 ORDER = list(SUBTASKS)
 
 

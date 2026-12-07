@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 # Closed-loop evaluation of a SmolVLA checkpoint in the digital twin, with an attempt video per seed.
-#   sim/tools/eval_closed_loop.sh --model /root/fr3_vla_ws/data/outputs/RUN/checkpoints/last/pretrained_model_merged --seeds "19 20 21 22" --name lora_v1 [--seconds 60] [--speed-limit 0.6]
+#   sim/tools/eval_closed_loop.sh --model /root/fr3_vla_ws/data/outputs/RUN/checkpoints/last/pretrained_model_merged --seeds "19 20 21 22" --name lora_v1 [--seconds 60] [--speed-limit 0.6] [--steps]
+#   --steps: tell the policy the current sub-task (for checkpoints trained on the labelled dataset)
 # Brings up: twin (seed = first seed), headless live cameras, then ONE container with the bridge, the policy node and sim/tools/eval_driver.py.
 # Result: data/demos/NAME/seed_NN/{attempt.mp4, contact_sheet.jpg, result.json}, data/demos/NAME/summary.md. Log: logs/eval_NAME_*.log
 # --speed-limit F: the bridge stretches chunk segments that exceed F x the gate's joint speed limit instead of having them refused (0 = off).
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 TWIN_DIR="${TWIN_DIR:-$HOME/Desktop/mujoco-isaac-integeration}"
-MODEL=""; SEEDS=""; NAME=""; SECS=60; SPEED=0.6
+MODEL=""; SEEDS=""; NAME=""; SECS=60; SPEED=0.6; STEPS=""; COMPILE=""
 while [ $# -gt 0 ]; do case "$1" in
   --model) MODEL="$2"; shift 2 ;; --seeds) SEEDS="$2"; shift 2 ;; --name) NAME="$2"; shift 2 ;;
-  --seconds) SECS="$2"; shift 2 ;; --speed-limit) SPEED="$2"; shift 2 ;; *) echo "unknown option $1"; exit 2 ;; esac; done
+  --seconds) SECS="$2"; shift 2 ;; --steps) STEPS="--steps"; shift ;; --compile) COMPILE="--compile $2"; shift 2 ;; --speed-limit) SPEED="$2"; shift 2 ;; *) echo "unknown option $1"; exit 2 ;; esac; done
 [ -n "$MODEL" ] && [ -n "$SEEDS" ] && [ -n "$NAME" ] || { echo "need --model --seeds --name"; exit 2; }
 mkdir -p "$HERE/logs"; EL="$HERE/logs/eval_${NAME}.log"
 say() { echo "[$(date '+%m-%d %H:%M:%S')] $*" | tee -a "$EL"; }
@@ -31,10 +32,10 @@ sleep 10
 ok=0; for _ in $(seq 60); do grep -q "LIVE_CAMERAS [0-9]" "$TWIN_DIR/output/live_cameras.log" 2>/dev/null && { ok=1; break; }; sleep 3; done
 [ "$ok" = 1 ] || { say "ABORT: live cameras did not start"; exit 1; }
 say "twin and cameras up; starting the policy stack and the driver"
-cd "$HERE" && ./start-vla.sh bash -c "source /opt/ros/jazzy/setup.bash
+cd "$HERE" && VLA_NAME=${VLA_NAME:-fr3_vla_eval} ./start-vla.sh bash -c "source /opt/ros/jazzy/setup.bash
 python3 core/nodes/vla_bridge_node.py --mode trajectory --speed-limit-frac $SPEED > /root/fr3_vla_ws/logs/eval_${NAME}_bridge.log 2>&1 &
-python3 core/nodes/local_vla_node.py --model-id $MODEL > /root/fr3_vla_ws/logs/eval_${NAME}_node.log 2>&1 &
-python3 sim/tools/eval_driver.py --seeds '$SEEDS' --seconds $SECS --out /root/fr3_vla_ws/data/demos/$NAME --bridge-log /root/fr3_vla_ws/logs/eval_${NAME}_bridge.log; rc=\$?
+python3 core/nodes/local_vla_node.py --model-id $MODEL $COMPILE > /root/fr3_vla_ws/logs/eval_${NAME}_node.log 2>&1 &
+python3 sim/tools/eval_driver.py --seeds '$SEEDS' --seconds $SECS $STEPS --out /root/fr3_vla_ws/data/demos/$NAME --bridge-log /root/fr3_vla_ws/logs/eval_${NAME}_bridge.log; rc=\$?
 pkill -f vla_bridge_node; pkill -f local_vla_node; exit \$rc" 2>&1 | grep -E "^EVAL" | tee -a "$EL"
 python3 - "$HERE/data/demos/$NAME" "$NAME" > "$HERE/data/demos/$NAME/summary.md" 2>/dev/null <<'PY'
 import json, sys

@@ -37,3 +37,10 @@ using the same rules as route A (gripper width, hand height, peg height / distan
 ## Open questions for the owner
 - Preferred stage vocabulary and granularity (the scripted task's phases are: open, retract, grasp, lift, transfer, align, insert, release).
 - Is a local VLM acceptable disk/GPU-wise, or should labelling stay rule-based in sim and manual in the lab?
+
+## Status 7 Dec 2026 (route A done)
+- Sub-task = ONE WORD (owner's decision): approaching, grabbing, lifting, carrying, aligning, inserting, releasing, retracting.
+  Instruction seen by the model: "<task>. Step: <word>". Labels: `sim/tools/label_rules.py` (23/23 successful episodes pass the order/coverage check);
+  labeled dataset: `sim/tools/relabel_dataset.py` -> `data/lerobot_dataset_steps` (the earlier phrase version `lerobot_dataset_labeled` is unused).
+- Live step tracker (the same cues, causal): `sim/nodes/step_tracker.py`, 98.4 % frame agreement with the labels (`sim/tools/test_step_tracker.py`);
+  `eval_closed_loop.sh --steps` supplies it to the policy during evaluation (oracle in sim: true peg pose + layout from `/twin/status`).
