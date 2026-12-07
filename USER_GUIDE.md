@@ -1,0 +1,429 @@
+# FR3 SmolVLA stack: user guide
+
+How to run, record, train, evaluate and deploy the SmolVLA policy for the Franka Research 3 (FR3) peg-in-hole task, in the
+digital twin and in the lab. Written 7 December 2026 for `fr3_vla_ws` commit `7978fdb` and later.
+
+The twin itself (MuJoCo + CRISP physics, Isaac Sim rendering) has its own documents in the twin repository
+[mujoco-isaac-integeration](https://github.com/hassanshe7ata/mujoco-isaac-integeration): `RUNBOOK.md` (start here),
+`docs/BEGINNERS_GUIDE.md`, `docs/COMPLETE_GUIDE.md`, `docs/ROS_INTERFACES.md`, `docs/CAMERAS.md` and `contract/twin_contract.yaml`.
+
+## Contents
+
+1. [What the system is](#1-what-the-system-is)
+2. [Install](#2-install)
+3. [Five-minute check](#3-five-minute-check)
+4. [The interface the policy sees](#4-the-interface-the-policy-sees)
+5. [Record demonstrations (two-stage)](#5-record-demonstrations-two-stage)
+6. [Sub-task labels (optional)](#6-sub-task-labels-optional)
+7. [Train](#7-train)
+8. [Check a checkpoint offline](#8-check-a-checkpoint-offline)
+9. [Run the policy closed-loop in the twin](#9-run-the-policy-closed-loop-in-the-twin)
+10. [Run on the real robot](#10-run-on-the-real-robot)
+11. [Safety gate](#11-safety-gate)
+12. [Monitoring unattended runs](#12-monitoring-unattended-runs)
+13. [Data, checkpoints and exports](#13-data-checkpoints-and-exports)
+14. [The `vla` command line](#14-the-vla-command-line)
+15. [Troubleshooting](#15-troubleshooting)
+16. [Results so far and known limits](#16-results-so-far-and-known-limits)
+17. [File map](#17-file-map)
+
+---
+
+## 1. What the system is
+
+```
+                 digital twin (mujoco-isaac-integeration)                          VLA stack (this repo, container fr3_vla)
+ ┌──────────────────────────────────────────────────────────┐      ┌───────────────────────────────────────────────────────┐
+ │ MuJoCo physics + CRISP controllers + safety gate (ASU-FR3)│      │ local_vla_node.py   SmolVLA, 5 Hz, chunk (50, 8)      │
+ │   /joint_states, /current_pose, /twin/* services          │─────▶│   inputs: 2 cameras + 8 joint values + instruction    │
+ │ Isaac Sim: draws the scene, renders the two cameras       │      │ vla_bridge_node.py  chunk -> safety gate -> CRISP     │
+ │   /camera/d405/color/image_raw  (wrist, 848x480)          │◀─────│   gripper -> GripperCommand action                    │
+ │   /camera/d435/color/image_raw  (overhead, 640x480)       │      │ recorders, training, evaluation tools                 │
+ └──────────────────────────────────────────────────────────┘      └───────────────────────────────────────────────────────┘
+          ROS 2 Jazzy, domain 89, CycloneDDS on loopback (config/cyclone_lo.xml of the twin)
+```
+
+* **Task:** "pick up the red peg and insert it into the blue hole". Spare yellow and green pegs are distractors. Each seed is a
+  different layout (seed 0 = nominal).
+* **Policy:** SmolVLA (LeRobot 0.6.1), fine-tuned with LoRA from `Arangol18/franka-lift-bottle-smolvla-base-60k` (Franka, joint space).
+* **State and action:** 8 values, the 7 arm joints and `fr3_finger_joint1` (both fingers move together). The action at frame t is the
+  state at frame t+1 (absolute joint positions). The policy outputs a chunk of 50 actions (1.67 s at 30 Hz).
+* **Cameras:** D405 on the wrist, D435 overhead. Both are letterboxed to 512x512 before the policy sees them (section 4).
+* **Repository layout:** `core/` is shared by sim and lab (schema, preprocessing, dataset writer, nodes, training). `sim/` is twin-only
+  (recorders, evaluation). `reality/` is lab-only (RealSense, live recorder). `vla_lib/` is the `vla` command line.
+
+**Rule:** anything that defines the policy's inputs or outputs lives once, in `core/vla_core/` (`schema.py`, `preprocess.py`,
+`dataset.py`). Never copy a constant or a resize into another file; import it.
+
+## 2. Install
+
+Tested on one machine: AWS g5.2xlarge (NVIDIA A10G 24 GB, 8 vCPU, 32 GB RAM), Ubuntu, Docker with the NVIDIA container toolkit.
+
+1. **Twin.** Clone `mujoco-isaac-integeration` to `~/Desktop/mujoco-isaac-integeration` (or set `TWIN_DIR`) and follow its
+   `RUNBOOK.md`: `scripts/setup.sh` fetches ASU-FR3 at the pinned commit, `cd build/asu && ./fr3 build` builds the image
+   `asu-fr3:0.1.0-dev`, and Isaac Sim 6.2 must be in `~/isaacsim`.
+2. **VLA image.** In this repo:
+   ```bash
+   docker build -t fr3_vla:jazzy -f docker/Dockerfile .
+   ```
+   The current image has transformers 5.22, which breaks SmolVLA in LeRobot 0.6.1. Until the image is rebuilt with the pinned
+   Dockerfile, a git-ignored overlay `.pylib/` supplies transformers 5.5.4 and tokenizers 0.22.2. Recreate it if missing:
+   ```bash
+   ./start-vla.sh bash -c "pip install --no-deps --target .pylib 'transformers>=5.4,<5.6' 'tokenizers>=0.22,<=0.23' peft"
+   ```
+3. **Model files.** The Hugging Face cache lives on the host at `~/docker/vla/hf_cache` (`HF_CACHE_DIR`). The base model and the
+   SmolVLM2-500M backbone download on first use, or copy them from an export zip (section 13).
+4. **Optional:** `mkdir -p ~/.local/bin && ln -sf "$(pwd)/vla_lib/vla" ~/.local/bin/vla` to use `vla` from host terminals.
+
+**Container launcher.** `./start-vla.sh` starts the container `fr3_vla` on the twin's ROS network and mounts this repo at
+`/root/fr3_vla_ws`. With arguments it runs one command and exits:
+```bash
+./start-vla.sh                               # interactive shell
+./start-vla.sh bash -c "python3 core/tools/test_dataset_schema.py"
+VLA_NAME=fr3_vla_2 ./start-vla.sh            # a second container (names must differ)
+```
+Environment it sets: `ROS_DOMAIN_ID=89`, CycloneDDS loopback, `VLA_IMAGE_QOS=reliable`, `VLA_COMPILE=reduce-overhead`,
+`VLA_SPEED_LIMIT_FRAC=0.6`, caches in `.cache/` (torch.compile, so later starts are fast).
+
+`data/` is written by the container and is owned by root on the host. Read it freely; to delete or edit, use the container or `sudo`.
+
+## 3. Five-minute check
+
+```bash
+# terminal 1, twin repo: the twin as a service (headless physics + /twin/* interface)
+cd ~/Desktop/mujoco-isaac-integeration && scripts/serve.sh 0
+./run.sh conform                               # contract checker: every topic and service as promised
+
+# terminal 2, twin repo: live cameras for closed-loop use (headless Isaac, ~6.7 Hz)
+./run.sh cameras --subframes 1
+
+# terminal 3, this repo
+./start-vla.sh
+python3 -c "from twin_client import TwinClient as T; print(T().status())"   # state READY, gripper_mm ~60
+vla in --once                                  # both cameras, joint states, instruction, supervisor mode
+python3 core/tools/test_dataset_schema.py      # dataset writer round trip
+python3 sim/tools/test_twin_bridge.py          # bridge moves the arm and the gripper in the twin
+```
+
+Twin lifecycle from Python (inside the container):
+```python
+from twin_client import TwinClient
+t = TwinClient()
+t.reset(7)               # new layout, seed 7; returns when READY (the stack restarts, ~14-30 s)
+t.status()               # {state, seed, gate, gripper_mm, layout, ...}
+t.episode_result()       # {success, depth_mm, tilt_deg, radial_mm, ...} judged from the true peg pose
+```
+
+## 4. The interface the policy sees
+
+All values come from `core/vla_core/schema.py`.
+
+| item | value |
+|---|---|
+| state / action | 8 floats: `fr3_joint1..7`, `fr3_finger_joint1` (metres per finger, 0 closed, 0.04 fully open) |
+| action meaning | absolute joint positions; `action[t] = state[t+1]` |
+| chunk | (50, 8) at 30 Hz |
+| wrist camera | `/camera/d405/color/image_raw` (the lab D405 may publish `.../image_rect_raw`, both accepted) |
+| overhead camera | `/camera/d435/color/image_raw` |
+| image preprocessing | `vla_core.preprocess.resize_rgb`: keep the aspect ratio, resize to fit 512x512, black padding on top and left |
+| dataset camera keys | `observation.images.overhead`, `observation.images.wrist` (mapped to the base model's `frontview`, `wrist_camera` in training) |
+| instruction | `/vla/instruction` (std_msgs/String) |
+| supervisor | `/supervisor/mode`: the node only infers in `VLA_ACTIVE`; `PAUSED` stops it |
+| output | `/vla/action_chunk` (Float32MultiArray: 5 header values + 400), `/vla/metrics` |
+
+**Why the letterbox matters.** SmolVLA internally resizes every image to 512x512 with padding (`resize_imgs_with_padding`).
+The recorders and the live node both call `resize_rgb`, so the picture is identical in training and at run time and the model's own
+resize changes nothing. Before 7 Dec 2026 the dataset stored 256x256 squashed squares while the live node fed 480x640 images; a model
+trained on one and run on the other sees different pictures. Datasets or checkpoints from before that date (`*_256`, runs 1 and 2)
+do not work with the current preprocessing.
+
+## 5. Record demonstrations (two-stage)
+
+Live camera recording is disabled against the twin (`vla rec` refuses while the twin is up). Recording is split so the physics run
+stays fast and the pictures are exact:
+
+1. **Stage 1, states.** The twin resets to a seed, the scripted demonstrator (CRISP Cartesian impedance) does the task, and the VLA
+   stack records joint states, finger width and part poses at 30 Hz into `data/states/episode_NNNN.npz` (format `twin_episode_v1`,
+   see the twin's `twin/episode_format.md`), with the twin's success verdict and a gate-trip flag.
+2. **Stage 2, render.** Isaac Sim replays every successful episode with no physics, renders both cameras for each recorded row and
+   publishes them in lockstep (it waits for an acknowledgement per row).
+3. **Stage 3, write.** `replay_recorder_node.py` stores one frame per row straight into the LeRobot dataset `data/lerobot_dataset`
+   (mp4 video, 30 fps) and verifies the episode: `data/verify/<episode>/contact_sheet.jpg` (8 moments, both cameras),
+   `preview.mp4`, `report.json` (PASS/WARN/FAIL).
+
+**Unattended batch (recommended).** One command brings the twin up, records every seed, stops the twin, renders and writes:
+```bash
+setsid nohup sim/tools/run_batch.sh --seeds "25 26 27 28 29 30" > logs/batch_nohup.log 2>&1 < /dev/null &
+sim/tools/batch_status.sh                     # progress
+```
+Timing on the A10G: stage 1 about 1.3 min per seed; stages 2-3 about 6 min per episode at 512x512 (Isaac renders ~5 frames/s).
+Failed or gate-tripped demonstrations are skipped. `data/rendered.json` lists what is already in the dataset; dataset episode i is
+its i-th entry.
+
+**Parts of it by hand.**
+```bash
+sim/tools/generate_episodes.sh --seeds "1 2 3" --stage1-only    # twin up: record states only
+sim/tools/generate_episodes.sh --stage2-only                     # twin stopped: render everything not yet in the dataset
+vla rec-states --seconds 75                                      # stage 1 for whatever the arm does now (e.g. manual control)
+vla rec-replay                 # stage 3 listener; then in the twin repo: ./run.sh replay /path/episode_0001.npz --publish
+vla verify --episode 4         # re-verify one dataset episode
+python3 /root/twin/episode_check.py data/states/episode_0001.npz # check a states file
+```
+
+**Re-render with other camera settings.** Keep `data/states/`; move `data/lerobot_dataset`, `data/rendered.json` and
+`data/verify` aside and run `generate_episodes.sh --stage2-only`. No new demonstrations are needed.
+
+**Remove a bad episode.** In-place deletion fails on LeRobot 0.6.1. Write a new dataset and swap the folders:
+```bash
+lerobot-edit-dataset --repo_id hassan/fr3_peg_in_hole --root data/lerobot_dataset --new_root data/lerobot_dataset_new \
+  --operation.type delete_episodes --operation.episode_indices "[5]"
+```
+
+## 6. Sub-task labels (optional)
+
+Labels name the phase of each frame with one word: approaching, grabbing, lifting, carrying, aligning, inserting, releasing,
+retracting. They come from rules on the recorded states (finger width, peg height, peg distance to the hole), exact in sim.
+```bash
+python3 sim/tools/label_rules.py                     # data/states -> data/labels/<episode>.json (checks order, no empty phase)
+python3 sim/tools/relabel_dataset.py --dst /root/fr3_vla_ws/data/lerobot_dataset_steps   # task becomes "<task>. Step: <word>"
+python3 sim/tools/test_step_tracker.py               # the live tracker agrees with the offline labels
+```
+A policy trained on labelled data must be told the current step at run time: `eval_closed_loop.sh --steps` runs
+`sim/nodes/step_tracker.py` (an oracle using the true peg pose in sim). In the lab a step source does not exist yet.
+Run 2 used labels on the old 256 data; run 3 (current) uses the plain instruction.
+
+## 7. Train
+
+```bash
+./start-vla.sh bash -c "python3 core/train/finetune_smolvla.py \
+  --base /root/fr3_vla_ws/data/bases/arangol18 --profile Arangol18/franka-lift-bottle-smolvla-base-60k \
+  --steps 25000 --batch-size 16 --save-freq 12500 --lora-rank 64 \
+  --output-dir /root/fr3_vla_ws/data/outputs/MY_RUN \
+  -- --dataset.episodes=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18] \
+     --policy.optimizer_lr=2e-4 --policy.scheduler_warmup_steps=500 \
+     --policy.scheduler_decay_steps=25000 --policy.scheduler_decay_lr=2e-6" > logs/train_MY_RUN.log 2>&1
+```
+
+What the wrapper does: runs `lerobot-train` with the camera mapping of the chosen base, LoRA through LeRobot's PEFT (VLM and vision
+encoder frozen, only the action expert's q/v and the state/action projections adapt; a `--lora-targets` that reaches the VLM is
+refused), fixes the saved `config.json` state shape to 8, and merges the adapter into a standalone
+`checkpoints/N/pretrained_model_merged` for inference.
+
+| option | meaning |
+|---|---|
+| `--root` | dataset folder (default `data/lerobot_dataset`) |
+| `--base`, `--profile` | starting checkpoint and the camera mapping for it (`vla_core.schema.BASES`) |
+| `--steps`, `--batch-size`, `--save-freq` | each saved checkpoint is ~0.9 GB with the merged copy |
+| `--lora-rank`, `--lora-alpha` | alpha defaults to 2 x rank |
+| `--eval-split F` | hold out a fraction of episodes for an eval loss (use with 20+ episodes) |
+| after `--` | any `lerobot-train` option, e.g. `--dataset.episodes=[...]`, `--policy.*` schedule values |
+
+**Schedule rule.** SmolVLA's defaults warm up 1,000 steps and decay over 30,000. For a shorter run set
+`--policy.scheduler_decay_steps` to the run length, or the learning rate never comes down (runs 1 and 2 stopped at 4,000 steps at
+near-peak rate). Speed: ~2.9 steps/s at batch 16 on the A10G with the GPU otherwise idle (25,000 steps = 2 h 22 min).
+
+**Unattended chain example:** `sim/tools/run_train512.sh` waits for a render, trains, runs the offline check and the closed-loop
+evaluation. Copy it for new experiments; do not edit a chain script while it runs (bash reads it as it goes).
+
+## 8. Check a checkpoint offline
+
+```bash
+python3 core/train/check_checkpoint.py data/outputs/MY_RUN/checkpoints/last/pretrained_model_merged --episode 20 --frames 40
+```
+It checks the config dimensions (8/8), predicts chunks on dataset frames and prints the mean chunk error next to a hold-still baseline
+(predicting "stay where you are"). Compare a training episode with a held-out one: if the held-out error is not clearly below its
+hold-still baseline, the policy does not generalise yet and a closed-loop run will mostly drift.
+
+## 9. Run the policy closed-loop in the twin
+
+**Evaluation with videos (recommended):**
+```bash
+sim/tools/eval_closed_loop.sh --model /root/fr3_vla_ws/data/outputs/MY_RUN/checkpoints/last/pretrained_model_merged \
+  --seeds "19 20 21 22 3 12" --name MY_RUN --seconds 60 --speed-limit 0.6 --no-rtc
+```
+It starts the twin, the live cameras and one container with the bridge, the policy node and the driver. Per seed: pause the policy,
+reset the twin, set `VLA_ACTIVE`, publish the instruction, record the attempt, stop after 60 s or 3 s of continuous gate trip.
+
+| option | meaning |
+|---|---|
+| `--no-rtc` | compiled inference, ~145 ms per chunk. **Use this.** Without it the script runs RTC (see below) |
+| `--num-steps N` | flow-matching denoising steps (checkpoint default 10; RTC mode defaults to 5) |
+| `--speed-limit F` | the bridge stretches chunk timing so no joint exceeds F x its speed limit (instead of the gate refusing it) |
+| `--steps` | send "task. Step: word" from the live tracker (checkpoints trained on labels) |
+| `--compile MODE` | torch.compile mode (default from `VLA_COMPILE`) |
+
+Output: `data/demos/NAME/seed_NN/attempt.mp4` (wrist | overhead, real time), `contact_sheet.jpg`, `result.json`,
+`data/demos/NAME/results.json`, `logs/eval_NAME_summary.md`, and the node, bridge and driver logs in `logs/eval_NAME_*.log`.
+Outcome classes, best that happened: SUCCESS (peg in the hole), NEAR_HOLE (within 3 cm of the hole axis), LIFTED (> 2 cm),
+GRASPED_OR_MOVED (> 1 cm), REACHED (hand within 5 cm of the peg), NO_CONTACT.
+
+**Real-time chunking (RTC).** RTC guides each new chunk to agree with the part of the previous one still running. It needs autograd, so
+it cannot use the compiled model: inference rose to 600-750 ms with Isaac sharing the GPU, chunks arrived ~1.1 s late, and the arm
+jumped and tripped the gate on speed (run 3: 5 of 6 attempts). Keep it off on this machine. Benchmark: `core/tools/bench_rtc.py MODEL`.
+
+**Manual closed loop** (for watching or debugging):
+```bash
+# twin repo: scripts/serve.sh 3   and   ./run.sh cameras --subframes 1
+# this repo, inside ./start-vla.sh:
+python3 core/nodes/vla_bridge_node.py --mode trajectory --speed-limit-frac 0.6 &
+python3 core/nodes/local_vla_node.py --model-id /root/fr3_vla_ws/data/outputs/MY_RUN/checkpoints/last/pretrained_model_merged --max-image-age 0.35 &
+ros2 topic pub --once /supervisor/mode std_msgs/String "{data: VLA_ACTIVE}"
+vla instruct "pick up the red peg and insert it into the blue hole"
+vla chunks                                     # live chunk rate and latency
+```
+
+Node options (`local_vla_node.py`): `--model-id`, `--rate-hz` (5), `--compile MODE|off`, `--max-image-age` (seconds; 0.35 for the twin's
+cameras, which are ~130 ms old when they arrive), `--rtc`, `--rtc-exec-horizon`, `--rtc-guidance-weight`, `--num-steps`.
+Bridge options (`vla_bridge_node.py`): `--mode trajectory|target_joint`, `--speed-limit-frac`, `--blend-steps` (8),
+`--grip-close-below` / `--grip-open-above` (per-finger metres, 0.023 / 0.027 with a dead zone in between), `--gripper actions|crisp`.
+
+**How chunks are executed.** The bridge receives a chunk ~0.5 s after its pictures were taken (picture age, waiting for a fresh
+picture, inference), skips the actions whose time has passed, blends the seam with the running chunk and sends the rest as a
+`FollowJointTrajectory` goal to `/safety_gate/follow_joint_trajectory`. A new chunk replaces the running one (~2-5 per second).
+The gripper value is turned into open or close with hysteresis and sent as a `GripperCommand` action.
+
+**Controller.** `--mode trajectory` runs the standard `joint_trajectory_controller` (stiff joint PD, effort, 1 kHz). The demonstrations
+were recorded under CRISP's compliant Cartesian impedance controller. Contact under the stiff controller produces larger forces
+(run 3 touched the peg at 18-20 N and tripped). `--mode target_joint` sends `/target_joint` to CRISP's `joint_impedance_controller`
+instead (compliant); it is implemented but not yet evaluated.
+
+## 10. Run on the real robot
+
+The same nodes run in the lab; only the sources change.
+1. Cameras: `bash reality/launch/launch_realsense_cameras.sh` (or `bash core/launch/run_integrated_system.sh --realsense`, cameras +
+   policy + bridge). Topic names match section 4.
+2. Robot: the ASU-FR3 stack on the real FR3 (`controllers_real.yaml`), with its safety gate. Use the lab's ROS domain and DDS
+   settings instead of `start-vla.sh`'s twin defaults (`ROS_DOMAIN_ID`, `CYCLONEDDS_URI`).
+3. Live recording in the lab (no twin): `vla rec` records synchronized 30 Hz episodes with `reality/nodes/dataset_recorder_node.py`
+   (`.npz`, images through the same 512 letterbox), then `vla conv` converts them to a LeRobot dataset. Check that the converted
+   dataset has the same keys and shapes as the sim one (`meta/info.json`) before mixing them.
+4. Start with `--speed-limit-frac 0.6`, the gate at its lab values, a person at the emergency stop, and `VLA_ACTIVE` only once the
+   chunks look sane in `vla chunks`.
+
+No checkpoint has been run on the real robot yet. A sim-only policy will meet a visual gap (rendered vs real images).
+
+## 11. Safety gate
+
+Every command passes the ASU-FR3 safety gate (`build/asu/tools/safety_gate.py` in the twin, unmodified; values in
+`build/asu/config/lab_config.py`, `GATE`). It refuses a trajectory that is too fast or leads too far ahead, and trips (freezes the arm)
+on measured events:
+
+| check | value |
+|---|---|
+| joint speed | 0.70 x the Franka limit (2.62 rad/s joints 1-4, 5.26 / 4.18 / 5.26 joints 5-7) |
+| external force / torque | trip at 15 N per axis / 15 N·m (the real arm's own reflex: ~20 N) |
+| lead of the command over the measured joints | 0.25 rad |
+| hand linear speed | 0.45 m/s |
+
+Owner's rule: any loosened threshold must stay below the Franka limit divided by 1.1 (speed fraction at most 0.909, force and
+torque at most 18.2). Check a profile with the twin's `tools/check_gate_profile.py` (read-only). Runtime parameters can only lower the
+limits. A trip clears with `/safety_gate/reset` once the arm is at rest; the twin's `/twin/reset` restarts everything.
+
+## 12. Monitoring unattended runs
+
+| script | shows |
+|---|---|
+| `sim/tools/batch_status.sh` | recording batch: seeds done, dataset size, verify verdicts |
+| `sim/tools/render_status.sh [--once]` | re-render, training step / time left / loss, chain state (refreshes every 30 s) |
+| `sim/tools/chain_status.sh` | the older two-run experiment chain |
+| `tail -f logs/<chain>.log` | any chain's one-line-per-step log |
+
+Long jobs are started with `setsid nohup ... &` so they survive a closed terminal; they do not survive a reboot or sleep.
+
+## 13. Data, checkpoints and exports
+
+Everything below is in `data/` (git-ignored, root-owned).
+
+| path | content |
+|---|---|
+| `lerobot_dataset/` | current dataset `hassan/fr3_peg_in_hole`: 23 episodes, 25,408 frames, 512x512 letterboxed |
+| `states/` | stage-1 recordings (render any camera setup from these) |
+| `labels/`, `rendered.json`, `verify/` | sub-task labels, dataset order, verification reports |
+| `bases/arangol18/` | starting checkpoint (local copy with the tokenizer fix) |
+| `outputs/lora_v3_512/checkpoints/last/` | current policy: `pretrained_model_merged` (inference), `pretrained_model` (adapter), `training_state` (resume) |
+| `demos/<run>/` | evaluation videos and results |
+| `*_256`, `lerobot_dataset_steps`, `outputs/lora_v1_plain`, `outputs/lora_v2_steps` | old 256 data and runs, incompatible with the current preprocessing |
+
+**Exports** (in `~/Desktop/VLA_stack/`):
+* `fr3_vla_export_run3.zip` (4.1 GB): the dataset, states, labels, verify reports, base model, run-3 checkpoint, SmolVLM2-500M backbone,
+  run-3 demos and logs, with `MANIFEST.md`. To use it on another machine, put `models/SmolVLM2-500M-Video-Instruct/` into the
+  Hugging Face cache as `hub/models--HuggingFaceTB--SmolVLM2-500M-Video-Instruct/snapshots/4cde9d208e19519c36917aa170fffc7e381aa0ad/`.
+* `domainrandomizationtrial1data-256data.zip`: backup of the first (256) dataset.
+
+## 14. The `vla` command line
+
+Inside the container (or from the host with the symlink of section 2). Full table: [vla_lib/README.md](vla_lib/README.md).
+
+| command | what |
+|---|---|
+| `vla in [--once]`, `vla in png` | watch the inputs (cameras, joints, instruction, mode), save camera PNGs |
+| `vla chunks [--once]` | watch `/vla/action_chunk` and `/vla/metrics` |
+| `vla instruct "<text>"` | publish the instruction |
+| `vla gripper open\|close\|grasp\|move M` | drive the gripper through the GripperCommand action |
+| `vla rec-states`, `vla rec-replay`, `vla verify` | twin recording (section 5) |
+| `vla rec`, `vla conv`, `vla vd` | lab live recording, conversion, Rerun viewer (legacy demo data) |
+| `vla rb`, `vla rr` | integrated launcher with bridge blending or RTC (`run_integrated_system.sh`) |
+
+## 15. Troubleshooting
+
+| symptom | cause and fix |
+|---|---|
+| `VLA waiting: Stale D435 overhead image` | live cameras ~6.7 Hz, pictures ~130 ms old: use `--max-image-age 0.35`; check `./run.sh cameras` is running |
+| no images arrive in the container | images need reliable QoS over loopback: `VLA_IMAGE_QOS=reliable` (set by `start-vla.sh`) |
+| `past_key_values.crop` error | transformers too new: the `.pylib` overlay is missing (section 2) |
+| first node start takes minutes | torch.compile builds CUDA graphs once per image shape; later starts use `.cache/` |
+| `Conflict. The container name "/fr3_vla" is already in use` | another container is running: `docker exec` into it, or start with `VLA_NAME=other` |
+| all chunks refused, gate TRIPPED | a trip blocks everything except homing: reset the twin (`TwinClient().reset(seed)`) or call `/safety_gate/reset` at rest |
+| eval resets time out | the policy was commanding during the reset; the driver pauses it (`/supervisor/mode PAUSED`) around resets |
+| arm jerks, speed trips, chunk `skipped d=30+` in the bridge log | chunks arrive too late: turn RTC off, keep the GPU free of other jobs |
+| eval video looks fast or stuttering | videos before 7 Dec 2026 were written at a fixed 8 fps; the driver now writes real-time video |
+| `Permission denied` on `data/` from the host | root-owned (written by the container): use the container or `sudo` |
+| policy picks the wrong peg / squashed-looking images | a 256-era checkpoint or dataset with the current preprocessing; retrain on the 512 dataset |
+
+## 16. Results so far and known limits
+
+| run | data | training | closed loop (6 seeds, 60 s) |
+|---|---|---|---|
+| v1 plain | 19 demos, 256 squashed | LoRA r16, 4k steps, LR never decayed | 0/6, no grasp |
+| v2 steps | same, one-word labels | same | 0/6, touched a peg once |
+| **v3 512** | 19 demos, 512 letterbox | LoRA r64, 25k steps, LR 2e-4 cosine | 0/6; RTC off: no speed trips, seed 3 put the peg between the fingers then opened, seed 20 reached the red peg, others drifted |
+
+Offline (run 3): training episode error 0.0028 rad vs hold-still 0.0174 (fits well); held-out 0.0139 vs 0.0162 (barely better than
+standing still). Known limits:
+* **Too few demonstrations for new layouts.** More seeds (50-100) is the next lever; `run_batch.sh` makes them unattended.
+* **No grasp yet.** The policy approaches but does not close at the right moment.
+* **Stiff execution controller** (section 9): try `--mode target_joint` before loosening the force limit.
+* **Camera rate** 6.7 Hz with two cameras on one GPU limits how fast the policy can react.
+* Parts' sizes, masses and friction are assumed values; the D435 intrinsics are assumed.
+
+## 17. File map
+
+| path | role |
+|---|---|
+| `start-vla.sh` | container launcher on the twin's ROS network |
+| `docker/Dockerfile` | image `fr3_vla:jazzy` (ROS 2 Jazzy, LeRobot 0.6.1, pinned transformers) |
+| `core/vla_core/schema.py` | joint order, topics, image size, dataset keys, bases, gripper thresholds: **single source of truth** |
+| `core/vla_core/preprocess.py` | ROS image to RGB, the 512 letterbox (`resize_rgb`) |
+| `core/vla_core/dataset.py` | LeRobot dataset writer shared by all recorders |
+| `core/vla_core/qos.py` | image QoS (reliable on loopback) |
+| `core/nodes/local_vla_node.py` | SmolVLA inference node |
+| `core/nodes/vla_bridge_node.py` | chunk execution through the safety gate, gripper |
+| `core/nodes/camera_web_dashboard.py` | camera and telemetry dashboard, http://localhost:8080 |
+| `core/launch/run_integrated_system.sh` | node + bridge launcher (`--crisp`, `--realsense`, `--test`) |
+| `core/train/finetune_smolvla.py` | LoRA fine-tuning wrapper; `merge_lora.py`, `check_checkpoint.py`, `test_lora_merge.py` |
+| `core/tools/` | benchmarks (`bench_smolvla*.py`, `bench_rtc.py`) and tests (`test_dataset_schema.py`, `test_vla_pipeline.py`) |
+| `sim/nodes/state_recorder_node.py` | stage 1 recorder |
+| `sim/nodes/replay_recorder_node.py` | stage 3 recorder (into the dataset) |
+| `sim/nodes/episode_verify.py` | contact sheet, preview, checks |
+| `sim/nodes/step_tracker.py` | live one-word sub-task tracker |
+| `sim/tools/run_batch.sh`, `generate_episodes.sh` | unattended recording |
+| `sim/tools/label_rules.py`, `relabel_dataset.py`, `test_step_tracker.py` | sub-task labels |
+| `sim/tools/eval_closed_loop.sh`, `eval_driver.py` | closed-loop evaluation with videos |
+| `sim/tools/run_train512.sh`, `run_experiments.sh` | example unattended chains |
+| `sim/tools/*_status.sh` | monitors |
+| `sim/tools/test_twin_bridge.py` | bridge test against the twin |
+| `sim/PLAN_after_render.md`, `sim/PLAN_subtask_labeling.md` | design notes of the training and labelling plans |
+| `reality/nodes/dataset_recorder_node.py`, `reality/launch/launch_realsense_cameras.sh` | lab recording and cameras |
+| `reality/isaac_scene/` | legacy Isaac-physics scenes (domain 0, FastDDS), not used with the twin |
+| `vla_lib/` | the `vla` command line and its reference |
+| `data/`, `logs/`, `.cache/`, `.pylib/` | git-ignored: data and models, logs, compile caches, the transformers overlay |
