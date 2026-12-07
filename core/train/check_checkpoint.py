@@ -28,6 +28,9 @@ def main():
     ap.add_argument("--episode", type=int, default=0)
     a = ap.parse_args()
     ok = True
+    if (Path(a.checkpoint) / "adapter_config.json").exists():
+        print("This is a LoRA adapter, not a standalone model: use the sibling pretrained_model_merged (core/train/merge_lora.py makes it).")
+        return 2
     cfg = json.loads((Path(a.checkpoint) / "config.json").read_text())
     s_shape = cfg["input_features"]["observation.state"]["shape"]
     a_shape = cfg["output_features"]["action"]["shape"]

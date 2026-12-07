@@ -112,6 +112,12 @@ Run the included portable launcher. It joins the digital twin's ROS network (dom
         chunk error against recorded actions next to a hold-still baseline (a 30-step smoke fine-tune is worse than hold-still, as expected).
      5. Run it: `local_vla_node.py --model-id DIR/checkpoints/last/pretrained_model`. The empty camera makes a different graph, so the first start compiles again
         (~5 min). Smoke-tested: the fine-tuned checkpoint loads in the live node, chunks 50x8, 110-130 ms.
+     **LoRA:** add `--lora [--lora-rank 16 --lora-alpha 32 --lora-targets REGEX]` (LeRobot's built-in PEFT; `peft` is in the `.pylib` overlay). LeRobot's default targets
+     (expert q/v + state/action projections) train only **0.74 M parameters** (vs 100 M for the plain expert fine-tune), so raise the rank or widen `--lora-targets` if it underfits.
+     Training saves a small adapter; the wrapper then merges it into a standalone `checkpoints/N/pretrained_model_merged` (`core/train/merge_lora.py`), which the node and
+     `check_checkpoint.py` load (an adapter alone would reload on the 6-value SO-100 config). `core/train/test_lora_merge.py` (CPU) checked merged == adapter model: max diff 0.006.
+     **Other starting checkpoints:** `--base HUB_ID_OR_PATH`. Open Franka candidates found on the Hub are the LIBERO ones (`lerobot/smolvla_libero`: 0.91 GB, state 8, action 7,
+     cameras camera1/camera2, n_action_steps 10) - note LIBERO actions are end-effector deltas, not joint positions, so only the backbone/expert experience transfers.
      Caveat: `--eval-split` with very few episodes holds out whole episodes (3 episodes, 0.34 -> 1 train / 2 eval) and each eval pass costs ~50 s here; use it with 20+ episodes.
    - **transformers overlay:** lerobot 0.6.1 needs `transformers<5.6`, the image has 5.22 (SmolVLA failed at `past_key_values.crop`).
      `.pylib/` (git-ignored) holds transformers 5.5.4 + tokenizers 0.22.2; `start-vla.sh` puts it first on `PYTHONPATH`. Fix permanently on the next

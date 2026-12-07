@@ -52,7 +52,7 @@ RUN pip install --no-cache-dir "lerobot[dataset-viz]==0.6.1"
 
 # lerobot 0.6.1 declares transformers>=5.4.0,<5.6.0; without this pin pip leaves a newer one (5.22) and SmolVLA fails at
 # `past_key_values.crop(prefix_len)`. Until the image is rebuilt, start-vla.sh overlays transformers 5.5.x from .pylib/.
-RUN pip install --no-cache-dir "transformers>=5.4.0,<5.6.0" "tokenizers>=0.22.0,<=0.23.0"
+RUN pip install --no-cache-dir "transformers>=5.4.0,<5.6.0" "tokenizers>=0.22.0,<=0.23.0" "peft>=0.17"
 
 WORKDIR /root/fr3_vla_ws
 CMD ["bash"]
