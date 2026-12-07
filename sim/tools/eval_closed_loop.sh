@@ -3,7 +3,7 @@
 #   sim/tools/eval_closed_loop.sh --model /root/fr3_vla_ws/data/outputs/RUN/checkpoints/last/pretrained_model_merged --seeds "19 20 21 22" --name lora_v1 [--seconds 60] [--speed-limit 0.6] [--steps]
 #   --steps: tell the policy the current sub-task (for checkpoints trained on the labelled dataset)
 # Brings up: twin (seed = first seed), headless live cameras, then ONE container with the bridge, the policy node and sim/tools/eval_driver.py.
-# Result: data/demos/NAME/seed_NN/{attempt.mp4, contact_sheet.jpg, result.json}, data/demos/NAME/summary.md. Log: logs/eval_NAME_*.log
+# Result: data/demos/NAME/seed_NN/{attempt.mp4, contact_sheet.jpg, result.json}, logs/eval_NAME_summary.md. Log: logs/eval_NAME_*.log
 # --speed-limit F: the bridge stretches chunk segments that exceed F x the gate's joint speed limit instead of having them refused (0 = off).
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -37,7 +37,7 @@ python3 core/nodes/vla_bridge_node.py --mode trajectory --speed-limit-frac $SPEE
 python3 core/nodes/local_vla_node.py --model-id $MODEL $COMPILE > /root/fr3_vla_ws/logs/eval_${NAME}_node.log 2>&1 &
 python3 sim/tools/eval_driver.py --seeds '$SEEDS' --seconds $SECS $STEPS --out /root/fr3_vla_ws/data/demos/$NAME --bridge-log /root/fr3_vla_ws/logs/eval_${NAME}_bridge.log; rc=\$?
 pkill -f vla_bridge_node; pkill -f local_vla_node; exit \$rc" 2>&1 | grep -E "^EVAL" | tee -a "$EL"
-python3 - "$HERE/data/demos/$NAME" "$NAME" > "$HERE/data/demos/$NAME/summary.md" 2>/dev/null <<'PY'
+python3 - "$HERE/data/demos/$NAME" "$NAME" > "$HERE/logs/eval_${NAME}_summary.md" 2>/dev/null <<'PY'
 import json, sys
 d, name = sys.argv[1], sys.argv[2]
 r = json.load(open(f"{d}/results.json"))
@@ -46,4 +46,4 @@ for x in r:
     print(f"| {x['seed']} | {x['class']} | {x['peg_max_rise_mm']} | {x['peg_max_xy_move_mm']} | {x['min_peg_to_hole_radial_mm']} | {x['chunks']} ({x['chunks_refused_by_gate']}) | {x['max_joint_speed_rad_s']} |")
 print(f"\nsuccess: {sum(x['success'] for x in r)} of {len(r)}")
 PY
-say "eval $NAME finished; see data/demos/$NAME/summary.md"
+say "eval $NAME finished; see logs/eval_${NAME}_summary.md"
