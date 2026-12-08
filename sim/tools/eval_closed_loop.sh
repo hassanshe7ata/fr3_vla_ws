@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Closed-loop evaluation of a SmolVLA checkpoint in the digital twin, with an attempt video per seed.
-#   sim/tools/eval_closed_loop.sh --model /root/fr3_vla_ws/data/outputs/RUN/checkpoints/last/pretrained_model_merged --seeds "19 20 21 22" --name lora_v1 [--seconds 60] [--speed-limit 0.6] [--steps]
+#   sim/tools/eval_closed_loop.sh --model /root/fr3_vla_ws/data/outputs/RUN/checkpoints/last/pretrained_model --seeds "19 20 21 22" --name run4 [--seconds 60] [--speed-limit 0.6] [--steps]
 #   --steps: tell the policy the current sub-task (for checkpoints trained on the labelled dataset)
 # Brings up: twin (seed = first seed), headless live cameras, then ONE container with the bridge, the policy node and sim/tools/eval_driver.py.
 # Result: data/demos/NAME/seed_NN/{attempt.mp4, contact_sheet.jpg, result.json}, logs/eval_NAME_summary.md. Log: logs/eval_NAME_*.log

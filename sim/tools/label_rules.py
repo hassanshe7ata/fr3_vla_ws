@@ -28,7 +28,8 @@ def label(e):
     t = e["t"] - e["t"][0]
     n = len(t)
     names = [str(x) for x in e["part_names"]]
-    peg = e["parts"][:, names.index("peg"), :3]
+    target = json.loads(str(e["layout"])).get("target", "peg") if "layout" in e.files else "peg"   # the episode's target peg
+    peg = e["parts"][:, names.index(target), :3]
     f = e["fingers"]
     w = f.sum(1) if f.shape[1] == 2 else 2 * f[:, 0]
     block = peg[-1, :2]

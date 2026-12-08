@@ -81,7 +81,7 @@ def main():
     ap.add_argument("--seeds", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--seconds", type=float, default=60.0)
-    ap.add_argument("--task", default=DEFAULT_TASK)
+    ap.add_argument("--task", default=None, help="instruction for every seed (default: the twin's per-episode instruction, e.g. 'put the orange peg in its hole')")
     ap.add_argument("--steps", action="store_true", help="tell the policy the current sub-task (live StepTracker, oracle in sim): \"<task>. Step: <sub-task>\"")
     ap.add_argument("--bridge-log", default=None, help="the bridge's log file, to count chunks the safety gate refused")
     ap.add_argument("--node-wait", type=float, default=900.0, help="seconds to wait for the policy node (cold torch.compile takes ~5 min)")
@@ -90,7 +90,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     twin = TwinClient(name="eval_driver")
     node = twin.node
-    st = {"wrist": None, "over": None, "over_n": 0, "metrics": 0, "q": None, "qt": None, "peg": None, "hand": None, "chunks": 0}
+    st = {"wrist": None, "over": None, "over_n": 0, "metrics": 0, "q": None, "qt": None, "peg": None, "hand": None, "chunks": 0, "target": None}
 
     def on_wrist(m):
         st["wrist"] = imgmsg_to_rgb_numpy(m)
@@ -109,7 +109,7 @@ def main():
     def on_tf(m):
         for t in m.transforms:
             p = t.transform.translation
-            if t.child_frame_id == "object/peg":
+            if st["target"] and t.child_frame_id == f"object/{st['target']}":       # the episode's target peg
                 st["peg"] = np.array([p.x, p.y, p.z])
             # (robot link transforms in /tf are parent-relative: the hand comes from /current_pose below)
 
@@ -148,7 +148,7 @@ def main():
     print(f"EVAL waiting for the policy node (up to {a.node_wait:.0f} s)", flush=True)
     end = time.time() + a.node_wait
     while st["metrics"] < 1 and time.time() < end:
-        instr.publish(String(data=a.task))
+        instr.publish(String(data=a.task or DEFAULT_TASK))
         spin(1.0)
     if st["metrics"] < 1:
         print("EVAL_FAILED the policy node never produced a chunk", flush=True)
@@ -165,23 +165,28 @@ def main():
             print(f"EVAL seed {seed}: reset FAILED {exc}", flush=True)
             continue
         spin(4.0)
+        lay = None
+        for _ in range(60):                                      # the status for THIS seed: target peg, its hole, the instruction
+            s0 = twin.latest_status() or {}
+            if s0.get("seed") == seed and s0.get("layout"):
+                lay = s0["layout"]
+                break
+            spin(0.2)
+        if lay is None:
+            print(f"EVAL seed {seed}: no layout in /twin/status, skipping", flush=True)
+            continue
+        st["target"] = lay["target"]
+        task = a.task or lay["instruction"]
         for k in ("peg", "hand"):
             st[k] = None
         spin(1.0)
         peg0 = None if st["peg"] is None else st["peg"].copy()
         tracker = None
         if a.steps:
-            lay = None
-            for _ in range(60):                                  # the status for THIS seed carries the block position
-                s0 = twin.latest_status() or {}
-                if s0.get("seed") == seed and s0.get("layout"):
-                    lay = s0["layout"]
-                    break
-                spin(0.2)
-            if lay is None or peg0 is None:
-                print(f"EVAL seed {seed}: no layout / peg pose for the step tracker, skipping", flush=True)
+            if peg0 is None:
+                print(f"EVAL seed {seed}: no pose of {st['target']} for the step tracker, skipping", flush=True)
                 continue
-            tracker = StepTracker(lay["block_xy"], peg0)
+            tracker = StepTracker(lay["hole_xy"], peg0)
         step_name, step_time = "approach", {}
         log_off = os.path.getsize(a.bridge_log) if a.bridge_log and os.path.exists(a.bridge_log) else 0
         chunks0, st["vmax"] = st["chunks"], 0.0
@@ -203,10 +208,10 @@ def main():
                 t_prev = now
                 if time.time() - last_pub > 0.2:
                     last_pub = time.time()
-                    instr.publish(String(data=tracker.instruction(a.task, step_name)))
+                    instr.publish(String(data=tracker.instruction(task, step_name)))
             elif tracker is None and time.time() - last_pub > 0.5:
                 last_pub = time.time()
-                instr.publish(String(data=a.task))
+                instr.publish(String(data=task))
             if st["peg"] is not None and peg0 is not None:
                 track["peg_dz"] = max(track["peg_dz"], float(st["peg"][2] - peg0[2]))
                 track["peg_move"] = max(track["peg_move"], float(np.linalg.norm(st["peg"][:2] - peg0[:2])))
@@ -252,7 +257,7 @@ def main():
             idx = np.linspace(0, n - 1, 6).astype(int)
             rows = [cv2.resize(frames[i], (558, 192)) for i in idx]
             cv2.imwrite(str(d / "contact_sheet.jpg"), cv2.cvtColor(np.vstack([np.hstack(rows[:3]), np.hstack(rows[3:])]), cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 88])
-        r = {"seed": seed, "class": cls, "success": bool(final.get("success")), "final": final, "seconds": a.seconds, "frames": n,
+        r = {"seed": seed, "target": st["target"], "instruction": task, "class": cls, "success": bool(final.get("success")), "final": final, "seconds": a.seconds, "frames": n,
              "chunks": st["chunks"] - chunks0, "chunks_refused_by_gate": refused, "max_joint_speed_rad_s": round(st.get("vmax", 0.0), 2),
              "peg_max_rise_mm": round(1000 * track["peg_dz"], 1), "peg_max_xy_move_mm": round(1000 * track["peg_move"], 1),
              "closest_hand_to_peg_mm": None if track["min_hand_peg_m"] > 1e8 else round(1000 * track["min_hand_peg_m"], 1),

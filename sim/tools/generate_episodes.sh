@@ -35,7 +35,7 @@ from twin_client import TwinClient
 t = TwinClient(); t.reset($seed); print('ready', t.status()['seed'])\"" >> "$LOG" 2>&1 || { say "seed $seed: reset FAILED, skipping"; continue; }
     sleep 5
     say "seed $seed: recording states while the demonstrator runs"
-    VLA "python3 sim/nodes/state_recorder_node.py --seconds 75" >> "$LOG" 2>&1 &
+    VLA "python3 sim/nodes/state_recorder_node.py --seconds 110" >> "$LOG" 2>&1 &     # 110 s: correction episodes run ~20 s longer (idle tail trimmed)
     REC=$!
     sleep 12                                                    # recorder is subscribed before the arm moves
     (cd "$TWIN_DIR/build/stack" && FR3_PROJECT=peg-lab FR3_SCENE=scene_peg_v9f.xml CYCLONE_CONFIG=cyclone_isaac.xml ROS_NETWORK_INTERFACE=lo \

@@ -2,7 +2,8 @@
 """Stage 1 of the two-stage recording: record ROBOT STATES ONLY from the digital twin (no camera images).
 
 Writes one twin_episode_v1 file per episode (format: the twin's twin/episode_format.md) to data/states/episode_XXXX.npz:
-  t, q (N,7), fingers (N,2), seed, part_names, parts (N,P,7), task, and from the twin: tripped (bool), result (JSON string
+  t, q (N,7), fingers (N,2), seed, part_names, parts (N,P,7), task (the twin's per-episode instruction), layout (JSON: target peg,
+  hole_xy, mistake, ...), and from the twin: tripped (bool), result (JSON string
   from /twin/episode_result at the end). Stage 2 (the twin) renders the cameras from it: `./run.sh replay FILE --publish`.
 Stops on Ctrl-C or --seconds. Status for the supervisor: /vla/recorder/status (JSON, 1 Hz).
 Run:  python3 sim/nodes/state_recorder_node.py [--seconds N] [--task TEXT] [--out-dir DIR]
@@ -32,7 +33,7 @@ ARM = ARM_JOINT_NAMES
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--seconds", type=float, default=0.0, help="stop after this long (default: until Ctrl-C)")
-    ap.add_argument("--task", default=DEFAULT_TASK)
+    ap.add_argument("--task", default=None, help="default: the twin's per-episode instruction (/twin/status layout), else the schema default")
     ap.add_argument("--out-dir", default="/root/fr3_vla_ws/data/states")
     ap.add_argument("--fps", type=float, default=float(FPS))
     ap.add_argument("--no-trim", action="store_true", help="keep the idle head and tail (default: trim to the motion +- 1 s; replay renders ~5 frames/s)")
@@ -45,6 +46,8 @@ def main():
     if s["state"] != "READY":
         print(f"STATE_RECORDER_REFUSED twin is {s['state']} (gate {s['gate']}); reset it first", flush=True)
         return 1
+    layout = s.get("layout") or {}
+    task = a.task or layout.get("instruction") or DEFAULT_TASK          # e.g. "put the orange peg in its hole"
     best = QoSProfile(depth=10, reliability=ReliabilityPolicy.BEST_EFFORT)
     cur = {"q": None, "f": None, "parts": {}}
 
@@ -72,7 +75,7 @@ def main():
     names = sorted(cur["parts"])
     t, q, f, parts, tripped = [], [], [], [], False
     start, last_status = time.time(), 0.0
-    print(f"STATE_RECORDER recording at {a.fps:.0f} Hz, seed {s['seed']} (Ctrl-C to stop)", flush=True)
+    print(f"STATE_RECORDER recording at {a.fps:.0f} Hz, seed {s['seed']}, task '{task}' (Ctrl-C to stop)", flush=True)
     try:
         while not a.seconds or time.time() - start < a.seconds:
             tick = start + len(t) / a.fps
@@ -100,7 +103,8 @@ def main():
     nums = [int(x[8:-4]) for x in os.listdir(a.out_dir) if x.startswith("episode_") and x.endswith(".npz")]
     path = os.path.join(a.out_dir, f"episode_{(max(nums) + 1) if nums else 0:04d}.npz")
     np.savez(path, t=t, q=q, fingers=f, seed=np.array(s["seed"]), part_names=np.array(names),
-             parts=parts, task=np.array(a.task), tripped=np.array(tripped), result=np.array(json.dumps(result)))
+             parts=parts, task=np.array(task), tripped=np.array(tripped), result=np.array(json.dumps(result)),
+             layout=np.array(json.dumps(layout)))
     print(f"STATE_RECORDER_OK {len(t)} rows -> {path} tripped={tripped} result={json.dumps(result)}", flush=True)
     return 0
 

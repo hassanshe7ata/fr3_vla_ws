@@ -17,7 +17,8 @@ for f in sorted(glob.glob("data/labels/*.json")):
     L = json.load(open(f))
     e = np.load("data/states/" + L["episode"] + ".npz")
     names = [str(x) for x in e["part_names"]]
-    peg = e["parts"][:, names.index("peg"), :3]
+    target = json.loads(str(e["layout"])).get("target", "peg") if "layout" in e.files else "peg"   # the episode's target peg
+    peg = e["parts"][:, names.index(target), :3]
     w = e["fingers"].sum(1) if e["fingers"].shape[1] == 2 else 2 * e["fingers"][:, 0]
     truth = np.empty(len(w), int)
     for s in L["segments"]:

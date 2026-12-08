@@ -29,7 +29,7 @@ def main():
     a = ap.parse_args()
     ok = True
     if (Path(a.checkpoint) / "adapter_config.json").exists():
-        print("This is a LoRA adapter, not a standalone model: use the sibling pretrained_model_merged (core/train/merge_lora.py makes it).")
+        print("This is a LoRA adapter (runs 1-3, before 8 Dec 2026): use its sibling pretrained_model_merged; LoRA training was removed.")
         return 2
     cfg = json.loads((Path(a.checkpoint) / "config.json").read_text())
     s_shape = cfg["input_features"]["observation.state"]["shape"]

@@ -3,16 +3,15 @@
 
     python3 core/train/finetune_smolvla.py [--steps N] [--batch-size B] [--root DIR] [--output-dir DIR] [--eval-split F] [-- extra lerobot-train args]
 
-Wraps `lerobot-train` with this project's settings: default base Arangol18/franka-lift-bottle-smolvla-base-60k (Franka, joint space), the
-overhead/wrist cameras mapped to that base's camera names (see vla_core.schema.BASES), and checkpoint saving at the end only (each is ~1.3 GB).
-Always LoRA (LeRobot's PEFT, rank 16 on the action expert's q/v and the state/action projections; the VLM and vision encoder stay frozen, full
-fine-tuning is not offered). The checkpoint is a small adapter; unless --no-merge it is then merged into a standalone checkpoint `pretrained_model_merged` (core/train/merge_lora.py), which is what the node and check_checkpoint load.
+The standard SmolVLA recipe (owner, 8 Dec 2026: no LoRA): `lerobot-train` trains the action expert (train_expert_only) with the VLM and the
+vision encoder frozen, AdamW lr 1e-4, cosine decay with warmup. Default base Arangol18/franka-lift-bottle-smolvla-base-60k (Franka, joint
+space), the overhead/wrist cameras mapped to that base's camera names (vla_core.schema.BASES). The schedule's decay length is set to the run
+length (SmolVLA's default 30,000 would leave a shorter run at near-peak learning rate). Checkpoints (~1.3 GB each) at --save-freq / the end.
 AFTER training it fixes every saved config: lerobot keeps the base model's 6-value state shape in config.json although the model
 trained on our 8 values (the base config wins over the dataset), and the inference node and normalizer must agree on 8.
 """
 import argparse
 import json
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -49,10 +48,8 @@ def main():
     ap.add_argument("--batch-size", type=int, default=32)
     ap.add_argument("--save-freq", type=int, default=0, help="0 = only at the end")
     ap.add_argument("--eval-split", type=float, default=0.0, help="fraction of episodes held out for eval loss")
-    ap.add_argument("--lora-rank", type=int, default=16)
-    ap.add_argument("--lora-alpha", type=int, default=None, help="default 2 x rank")
-    ap.add_argument("--lora-targets", default=None, help="regex of modules to adapt (default: LeRobot's SmolVLA choice = expert q/v + state/action projections)")
-    ap.add_argument("--no-merge", action="store_true", help="keep only the small adapter, do not write the merged standalone checkpoint")
+    ap.add_argument("--lr", type=float, default=1e-4, help="peak learning rate (SmolVLA recipe 1e-4)")
+    ap.add_argument("--warmup", type=int, default=1000, help="warmup steps (SmolVLA recipe 1000)")
     ap.add_argument("--output-dir", default=None)
     ap.add_argument("--num-workers", type=int, default=4)
     args, extra = ap.parse_known_args()
@@ -63,13 +60,9 @@ def main():
            f"--rename_map={json.dumps(profile['camera_map'])}", f"--batch_size={args.batch_size}", f"--steps={args.steps}",
            f"--save_freq={args.save_freq or args.steps}", f"--num_workers={args.num_workers}", "--wandb.enable=false",
            f"--output_dir={out}"]
-    # LoRA only, VLM frozen (owner's rule): LeRobot's SmolVLA default targets are the action expert's q/v and the state/action projections.
-    # A custom --lora-targets must stay inside the action head: anything naming the VLM / vision tower is refused.
-    if args.lora_targets and re.search(r"vlm|vision|text_model|connector", args.lora_targets) and "lm_expert" not in args.lora_targets:
-        sys.exit("refused: --lora-targets reaches the VLM; only the action expert (lm_expert) and the state/action projections may be adapted")
-    cmd += ["--peft.method_type=LORA", f"--peft.r={args.lora_rank}", f"--peft.lora_alpha={args.lora_alpha or 2 * args.lora_rank}"]
-    if args.lora_targets:
-        cmd += [f"--peft.target_modules={args.lora_targets}"]
+    # SmolVLA recipe: only the action expert (and the state/action projections) train; VLM and vision encoder frozen
+    cmd += ["--policy.train_expert_only=true", "--policy.freeze_vision_encoder=true", f"--policy.optimizer_lr={args.lr}",
+            f"--policy.scheduler_warmup_steps={args.warmup}", f"--policy.scheduler_decay_steps={args.steps}"]
     if args.eval_split > 0:
         cmd += [f"--dataset.eval_split={args.eval_split}", f"--eval_steps={max(args.steps // 10, 1)}"]
     cmd += [a for a in extra if a != "--"]
@@ -77,11 +70,6 @@ def main():
     rc = subprocess.call(cmd)
     for cfg in sorted(Path(out).glob("checkpoints/*/pretrained_model")):
         print(f"FINETUNE config fix {'applied' if fix_checkpoint_config(cfg) else 'not needed'}: {cfg}", flush=True)
-        if not args.no_merge and (cfg / "adapter_config.json").exists() and not cfg.resolve().name.endswith("_merged"):
-            if cfg.parent.is_symlink():                                   # 'last' points at a numbered checkpoint that is handled itself
-                continue
-            from merge_lora import merge
-            print("FINETUNE merged standalone checkpoint:", merge(cfg), flush=True)
     return rc
 
 
