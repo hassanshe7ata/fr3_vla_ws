@@ -195,6 +195,7 @@ def main():
         wr = Writer(d / "attempt.mp4", (1116 // 2 * 2, 384))
         t0, last_n, frames, tick, last_pub, t_prev = time.time(), -1, [], 0.0, 0.0, None
         track = {"peg_dz": 0.0, "peg_move": 0.0, "min_radial_mm": 1e9, "min_hand_peg_m": 1e9, "tripped": 0, "max_depth_mm": -1e9}
+        hand_path = []                                           # (t, xyz) of the measured hand: how smoothly the wrist camera moved
         res, consecutive_trip, ended_by_trip = {}, 0, False
         while time.time() - t0 < a.seconds:
             if consecutive_trip >= 3:                            # the gate froze the arm and stays tripped: the attempt is over
@@ -215,6 +216,8 @@ def main():
             if st["peg"] is not None and peg0 is not None:
                 track["peg_dz"] = max(track["peg_dz"], float(st["peg"][2] - peg0[2]))
                 track["peg_move"] = max(track["peg_move"], float(np.linalg.norm(st["peg"][:2] - peg0[:2])))
+            if st["hand"] is not None and (not hand_path or time.time() - hand_path[-1][0] >= 1 / 30):
+                hand_path.append((time.time(), st["hand"].copy()))
             if st["hand"] is not None and st["peg"] is not None:
                 track["min_hand_peg_m"] = min(track["min_hand_peg_m"], float(np.linalg.norm(st["hand"] - st["peg"])))
             if time.time() - tick > 1.0:
@@ -257,7 +260,15 @@ def main():
             idx = np.linspace(0, n - 1, 6).astype(int)
             rows = [cv2.resize(frames[i], (558, 192)) for i in idx]
             cv2.imwrite(str(d / "contact_sheet.jpg"), cv2.cvtColor(np.vstack([np.hstack(rows[:3]), np.hstack(rows[3:])]), cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 88])
-        r = {"seed": seed, "target": st["target"], "instruction": task, "class": cls, "success": bool(final.get("success")), "final": final, "seconds": a.seconds, "frames": n,
+        jitter = {}
+        if len(hand_path) > 30:                                  # hand acceleration on a uniform 30 Hz grid: jerks show up as spikes
+            ht = np.array([h[0] for h in hand_path])
+            hx = np.array([h[1] for h in hand_path])
+            g = np.arange(ht[0], ht[-1], 1 / 30)
+            hg = np.stack([np.interp(g, ht, hx[:, i]) for i in range(3)], axis=1)
+            acc = np.linalg.norm(np.diff(hg, 2, axis=0), axis=1) * 900.0
+            jitter = {"hand_accel_rms_m_s2": round(float(np.sqrt((acc ** 2).mean())), 3), "hand_accel_p99_m_s2": round(float(np.percentile(acc, 99)), 3)}
+        r = {"seed": seed, "target": st["target"], **jitter, "instruction": task, "class": cls, "success": bool(final.get("success")), "final": final, "seconds": a.seconds, "frames": n,
              "chunks": st["chunks"] - chunks0, "chunks_refused_by_gate": refused, "max_joint_speed_rad_s": round(st.get("vmax", 0.0), 2),
              "peg_max_rise_mm": round(1000 * track["peg_dz"], 1), "peg_max_xy_move_mm": round(1000 * track["peg_move"], 1),
              "closest_hand_to_peg_mm": None if track["min_hand_peg_m"] > 1e8 else round(1000 * track["min_hand_peg_m"], 1),

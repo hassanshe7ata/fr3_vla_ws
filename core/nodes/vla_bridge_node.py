@@ -39,6 +39,7 @@ import numpy as np
 
 from vla_core.schema import GRIP_CLOSE_BELOW_M, GRIP_OPEN_ABOVE_M
 from vla_core.kinematics import UrdfChain, robot_description
+from vla_core.pose_stream import PoseStream
 
 import rclpy
 from rclpy.action import ActionClient
@@ -84,7 +85,7 @@ ARM_JOINT_LIMITS = np.array(
 class VlaCrispBridgeNode(Node):
     def __init__(self, f_exec_hz: float = 30.0, mode: str = "cartesian", blend_steps: int = 8, gripper: str = "actions", speed_frac: float = 0.0,
                  grip_close_below: float = GRIP_CLOSE_BELOW_M, grip_open_above: float = GRIP_OPEN_ABOVE_M,
-                 pose_filter_hz: float = 5.0, hold_timeout: float = 1.0):
+                 pose_filter_hz: float = 5.0, hold_timeout: float = 1.0, seam_s: float = 0.4):
         super().__init__("vla_crisp_bridge")
         self.f_exec_hz = f_exec_hz
         self.mode = mode
@@ -131,7 +132,8 @@ class VlaCrispBridgeNode(Node):
 
         # Cartesian mode: FK of the chunk -> /target_pose stream (see the module docstring)
         self.pose_filter_hz, self.hold_timeout = float(pose_filter_hz), float(hold_timeout)
-        self._plan = None            # (t0 monotonic, times (N,), P (N,3), Q (N,4), joints (N,7))
+        self._plan = None            # True once a plan exists (the plan itself lives in self._stream)
+        self._stream = PoseStream(seam_s=seam_s)   # seam-free switching between chunks (vla_core/pose_stream.py)
         self._out = None             # filtered (p, q) last published
         self._last_chunk_mono = 0.0
         self._streaming = False
@@ -183,6 +185,7 @@ class VlaCrispBridgeNode(Node):
             if self._meas_pose is not None and self._q_now is not None:
                 self._publish_targets(*self._meas_pose, self._q_now)         # hold where the arm is
             self._plan, self._out = None, None                                # drop any plan made for the previous controller / stack
+            self._stream = PoseStream(seam_s=self._stream.seam_s)
             req = SwitchController.Request()
             req.activate_controllers = ["cartesian_impedance_controller"]
             req.deactivate_controllers = [c for c in ("joint_trajectory_controller", "joint_impedance_controller", "gravity_compensation")
@@ -230,20 +233,10 @@ class VlaCrispBridgeNode(Node):
             if self._streaming:
                 self.get_logger().info("no chunk for %.1f s: stopped streaming (controller holds its last target)" % self.hold_timeout)
                 self._release_publishers()
+                self._stream = PoseStream(seam_s=self._stream.seam_s)        # a resumed stream starts from the measured pose
             self._streaming, self._out = False, None
             return
-        t0, ts, P, Q, J = self._plan
-        e = time.monotonic() - t0
-        k = int(np.searchsorted(ts, e))
-        if k <= 0:
-            p, q, j = P[0], Q[0], J[0]
-        elif k >= len(ts):
-            p, q, j = P[-1], Q[-1], J[-1]
-        else:
-            a = (e - ts[k - 1]) / max(ts[k] - ts[k - 1], 1e-6)
-            p, j = (1 - a) * P[k - 1] + a * P[k], (1 - a) * J[k - 1] + a * J[k]
-            q = (1 - a) * Q[k - 1] + a * Q[k]
-            q = q / np.linalg.norm(q)
+        p, q, j = self._stream.sample(time.monotonic())
         if self.pose_filter_hz > 0 and self._out is not None:
             alpha = 1.0 - np.exp(-2.0 * np.pi * self.pose_filter_hz / self.f_exec_hz)
             p0, q0 = self._out
@@ -402,18 +395,15 @@ class VlaCrispBridgeNode(Node):
                 )
 
         if self.mode == "cartesian":
+            # the new chunk takes over at once with its own shape; the mismatch with what is commanded now fades out over --seam-s
+            # (vla_core/pose_stream.py), so consecutive chunks that disagree do not make the hand and the wrist camera jump
             times = self._time_parametrize(arm_traj)
             P, Q = self.chain.fk_batch(arm_traj)
-            if self._out is not None:                         # start the new plan from what is being commanded now (no jump at the seam)
-                p0, q0 = self._out
-                if np.dot(Q[0], q0) < 0:
-                    Q = -Q
-                P, Q = np.vstack([p0, P]), np.vstack([q0, Q])
-                J = np.vstack([self._q_now if self._q_now is not None else arm_traj[0], arm_traj])
-                times = np.concatenate([[0.0], times])
-            else:
-                J = arm_traj
-            self._plan = (now_mono, times, P, Q, J)
+            if self._stream.plan is None and self._meas_pose is not None and self._q_now is not None:
+                mp, mq = self._meas_pose                                      # (re)start: fade in from where the arm IS
+                self._stream.add(now_mono, [1e-3], [mp], [mq], [self._q_now])
+            self._stream.add(now_mono, times, P, Q, arm_traj)
+            self._plan = True
             self._last_chunk_mono = now_mono
 
         # Always publish lookahead JointState to /target_joint (not in cartesian mode: the stream publishes it)
@@ -468,6 +458,7 @@ def main():
     )
     parser.add_argument("--pose-filter-hz", type=float, default=5.0, help="cartesian mode: one-pole low-pass on the streamed target (0 = off)")
     parser.add_argument("--hold-timeout", type=float, default=1.0, help="cartesian mode: stop streaming this long after the last chunk")
+    parser.add_argument("--seam-s", type=float, default=0.4, help="cartesian mode: a new chunk's mismatch with the commanded pose fades out over this long (0 = switch at once)")
     parser.add_argument("--speed-limit-frac", type=float, default=float(os.environ.get("VLA_SPEED_LIMIT_FRAC", "0")),
                         help="0 = off. e.g. 0.6: stretch the chunk's timing so no joint is asked for more than this fraction of its velocity limit (slower, never rejected for speed)")
     parser.add_argument("--grip-close-below", type=float, default=GRIP_CLOSE_BELOW_M, help="per-finger metres: below this the bridge closes (default 0.023)")
@@ -479,7 +470,7 @@ def main():
     rclpy.init(args=ros_args)
     node = VlaCrispBridgeNode(f_exec_hz=args.f_exec_hz, mode=args.mode, blend_steps=args.blend_steps, gripper=args.gripper, speed_frac=args.speed_limit_frac,
                                  grip_close_below=args.grip_close_below, grip_open_above=args.grip_open_above,
-                                 pose_filter_hz=args.pose_filter_hz, hold_timeout=args.hold_timeout)
+                                 pose_filter_hz=args.pose_filter_hz, hold_timeout=args.hold_timeout, seam_s=args.seam_s)
     try:
         rclpy.spin(node)
     except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
