@@ -31,7 +31,7 @@ sim/tools/eval_closed_loop.sh --model /root/fr3_vla_ws/data/outputs/MY_RUN/check
 
 ## In the lab
 
-`VLA_NET=lab VLA_MODEL=<checkpoint> ./start-vla.sh`, then `vla rb realsense`: cameras, the supervisor page (http://localhost:8080, starts
+`VLA_NET=lab VLA_MODEL=<checkpoint> ./start-vla.sh`, then `vla rb realsense`: cameras, the dashboard (http://localhost:8080, starts
 PAUSED, the only way to activate the policy), the Cartesian bridge and the policy. VR tele-op recording: `vla rec --commands` with the
 supervisor and `reality/launch/vr_buttons.sh`. USER_GUIDE.md section 10.
 

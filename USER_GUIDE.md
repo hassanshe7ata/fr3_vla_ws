@@ -327,9 +327,9 @@ Twin stack: ASU-FR3 pinned at `fac2878` (main of 4 Dec 2026).
 route (`config/cyclone_lab.xml`, identical to ASU's `cyclone_config.xml`). Set `ROS_NETWORK_INTERFACE` or `ROS_DOMAIN_ID` if the lab
 stack was started with other values.
 
-### 10.2 The supervisor
+### 10.2 The dashboard (supervisor)
 
-`core/nodes/supervisor_node.py`, a web page at **http://localhost:8080**, is the only node that decides who may move the arm. It
+`core/nodes/camera_web_dashboard.py`, the web page at **http://localhost:8080**, is the only node that decides who may move the arm. It
 publishes `/supervisor/mode` (2 Hz) and the task on `/vla/instruction` (1 Hz):
 
 | mode | meaning |
@@ -339,8 +339,15 @@ publishes `/supervisor/mode` (2 Hz) and the task on `/vla/instruction` (1 Hz):
 | `TELEOP` | the VR tele-op drives the arm; the VLA stack stays silent |
 
 It drops `VLA_ACTIVE` to `PAUSED` by itself when the gate trips, a second `/target_pose` publisher appears, or data go stale. The page
-shows both cameras, the mode, gate state and reason, the active controller, who publishes `/target_pose`, policy chunk rate /
-inference time / picture age, joints, gripper, TCP, the recorder and an event log. Buttons: **PAUSE** (also the space bar), Activate VLA,
+shows the mode, gate state and reason, the active controller, who publishes `/target_pose`, the policy's camera and joint ages and
+rates, chunk rate / inference time / picture age, joints, gripper, the recorder and an event log.
+
+**Lowest priority by design.** The dashboard subscribes to no camera, joint-state or pose stream. Its pictures are 512x512 JPEG previews
+at most 2 per second (`/vla/preview/wrist`, `/vla/preview/overhead`, `vla_core/preview.py`): from the policy node the exact pictures the
+model was given (encoded in a background thread after the chunk is published), from the recorder the recorded or latest pictures
+(letterboxed in that thread). Camera and joint health come from the policy node's and the recorder's own 1 Hz report
+(`/vla/input_status`: ages, rates, joints, gripper), i.e. from the inputs the policy actually uses. `--display-only` shows without
+publishing a mode (used by `run_integrated_system.sh --test`). Buttons: **PAUSE** (also the space bar), Activate VLA,
 Tele-op mode, Record, Stop & save, Discard, Reset gate, and the task. The same commands come from the VR left controller or a script:
 `ros2 topic pub --once /supervisor/command std_msgs/String "{data: activate}"` (`pause`, `activate`, `teleop`, `record_toggle`,
 `record_start`, `record_stop`, `record_discard`, `reset_gate`, `task:<text>`).
@@ -368,7 +375,7 @@ the emergency stop, and activate only after the chunks look sane on the page.
 # 1. ASU-FR3: ./fr3 up real ; activate cartesian_impedance_controller (./fr3 run real 15 --activate) ; ./fr3 vr
 # 2. this repo, lab container:
 VLA_NET=lab ./start-vla.sh bash -c "source /opt/ros/jazzy/setup.bash; \
-  bash reality/launch/launch_realsense_cameras.sh & python3 core/nodes/supervisor_node.py & vla rec --commands"
+  bash reality/launch/launch_realsense_cameras.sh & python3 core/nodes/camera_web_dashboard.py & vla rec --commands"
 # 3. host: reality/launch/vr_buttons.sh       (left controller -> supervisor)
 # 4. page: Tele-op mode, set the task. Left X = start / stop+save an episode, left Y = discard, left grip = PAUSE.
 ```
@@ -385,9 +392,15 @@ once and Ctrl+C saves (one episode).
 ROS_DOMAIN_ID=77 ./start-vla.sh bash -c "source /opt/ros/jazzy/setup.bash; python3 core/tools/test_supervisor_stack.py --urdf FR3_URDF"
 python3 core/tools/test_fastimage.py
 ```
-`test_supervisor_stack.py` runs the supervisor, recorder and bridge on fake cameras, joints and gate in a private ROS domain and checks
-20 behaviours (start PAUSED, activation rules, auto-pause on VR and on a gate trip, bridge publishers only while streaming, task, record /
-save / discard into a 512x512 dataset). Passed 8 Dec 2026. Not yet verified on the real robot: everything in this section.
+`test_supervisor_stack.py` runs the dashboard, recorder and bridge on fake cameras, joints and gate in a private ROS domain and checks
+21 behaviours (start PAUSED, previews only, no camera subscription in the dashboard, activation rules, auto-pause on VR and on a gate trip,
+bridge publishers only while streaming, task, record / save / discard into a 512x512 dataset). `test_latch_sync.py` checks the policy's
+picture/state pairing with 1 kHz joints and 150 ms old pictures while the main thread is busy (20/20 at the stamp, 0 ms error). Both
+passed 8 Dec 2026. Not yet verified on the real robot: everything in this section.
+
+**Synchronization in the policy node.** The observation latch runs in its own thread and receives continuously, also during inference
+(before 8 Dec 2026 it was drained only between inferences, so the 1 kHz joint history held a few samples and the state at the pictures'
+stamp was usually missing). Each inference uses the newest pictures and the joint state at their stamp.
 
 **Image reception.** Python nodes receive camera images serialized (`raw=True`) and parse them with NumPy (`vla_core/fastimage.py`):
 rclpy's own conversion of 1 MB images limited a node to ~9-24 pictures/s. Same pixels (checked against rclpy's deserializer).
@@ -503,8 +516,8 @@ standing still). Known limits:
 | `core/vla_core/kinematics.py` | forward kinematics from the URDF (TCP pose for the Cartesian bridge mode) |
 | `core/nodes/local_vla_node.py` | SmolVLA inference node |
 | `core/nodes/vla_bridge_node.py` | chunk execution through the safety gate, gripper |
-| `core/nodes/supervisor_node.py` | supervisor: mode owner + web page (http://localhost:8080), section 10.2 |
-| `core/nodes/camera_web_dashboard.py` | display-only dashboard (used by `run_integrated_system.sh --test`) |
+| `core/nodes/camera_web_dashboard.py` | dashboard and supervisor: mode owner + web page (http://localhost:8080), section 10.2 |
+| `core/vla_core/preview.py` | low-rate 512x512 JPEG previews for the dashboard, off the control path |
 | `core/vla_core/fastimage.py` | fast Image parsing (raw subscriptions) |
 | `core/launch/run_integrated_system.sh` | node + bridge launcher (`--crisp`, `--realsense`, `--test`) |
 | `core/train/finetune_smolvla.py` | LoRA fine-tuning wrapper; `merge_lora.py`, `check_checkpoint.py`, `test_lora_merge.py` |
@@ -524,7 +537,7 @@ standing still). Known limits:
 | `reality/nodes/dataset_recorder_node.py`, `reality/launch/launch_realsense_cameras.sh` | lab recording (command-driven, LeRobot) and cameras |
 | `reality/tools/vr_buttons_relay.py`, `reality/launch/vr_buttons.sh` | VR left controller -> supervisor commands (runs in the ASU container) |
 | `config/cyclone_lab.xml` | DDS settings for `VLA_NET=lab` |
-| `core/tools/test_supervisor_stack.py`, `test_fastimage.py` | lab control path on fake sensors; image parser |
+| `core/tools/test_supervisor_stack.py`, `test_fastimage.py`, `test_latch_sync.py` | lab control path on fake sensors; image parser; picture/state pairing |
 | `reality/isaac_scene/` | legacy Isaac-physics scenes (domain 0, FastDDS), not used with the twin |
 | `vla_lib/` | the `vla` command line and its reference |
 | `data/`, `logs/`, `.cache/`, `.pylib/` | git-ignored: data and models, logs, compile caches, the transformers overlay |

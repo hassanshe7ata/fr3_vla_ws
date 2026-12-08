@@ -1,390 +1,408 @@
 #!/usr/bin/env python3
-"""
-Live ROS 2 Web Dashboard for Intel RealSense D405 (Wrist) & D435 (Overhead) + FR3 VLA Status.
-Runs an HTTP server on http://localhost:8080 with live MJPEG streams and telemetry JSON.
-Works alongside realsense2_camera_node and local_vla_node.py without locking /dev/video*.
-"""
+"""FR3 dashboard and supervisor: one web page (http://localhost:8080) that shows the system and the only node that decides who may move the arm.
 
+  python3 core/nodes/camera_web_dashboard.py [--port 8080] [--task "..."] [--display-only]
+
+LOWEST PRIORITY BY DESIGN: it subscribes to no camera, joint-state or pose stream (those would be extra copies of 1 MB / 1 kHz data on
+the machine that runs the policy and the recorder). It reads only:
+  /vla/preview/wrist, /vla/preview/overhead   CompressedImage 512x512 JPEG, <= 2 Hz (vla_core/preview.py): from the policy node the exact
+                                              pictures the model was given; from the recorder the recorded / latest pictures
+  /vla/input_status   1 Hz JSON from the policy node and the recorder: camera and joint ages and rates, joints, gripper
+  /vla/metrics, /vla/action_chunk (policy speed), /safety_gate/status, /recorder/status, controller_manager (active controller, 3 s)
+
+Modes (/supervisor/mode, republished at 2 Hz; starts PAUSED; --display-only publishes nothing, for core/launch --test):
+  PAUSED      the policy infers nothing, the bridge releases its publishers
+  VLA_ACTIVE  the policy drives the arm. Refused while: the gate is TRIPPED, another node publishes /target_pose (VR tele-op), no policy node
+              (vla_executor) runs, or the policy's camera / joint inputs are stale (> 1 s). Drops to PAUSED by itself when any of these appears.
+  TELEOP      the VR tele-op drives the arm (ASU-FR3 ./fr3 vr); the VLA stack stays silent. Recording works in every mode.
+It publishes the task on /vla/instruction (1 Hz), sends /recorder/command and calls /safety_gate/reset.
+Commands from anywhere (VR left-controller relay reality/tools/vr_buttons_relay.py, scripts): /supervisor/command std_msgs/String
+  pause | activate | teleop | record_toggle | record_start | record_stop | record_discard | reset_gate | task:<text>
+"""
+import sys as _sys
+from pathlib import Path as _Path
+_sys.path.insert(0, str(_Path(__file__).resolve().parents[1]))
 import argparse
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import queue
 import threading
 import time
-import cv2
-import numpy as np
+from collections import deque
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
-from sensor_msgs.msg import Image, JointState
+from sensor_msgs.msg import CompressedImage
 from std_msgs.msg import Float32MultiArray, String
 
+from vla_core.preview import TOPICS as PREVIEW_TOPICS
+from vla_core.schema import DEFAULT_TASK
 
-HTML_PAGE = """<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <title>FR3 RealSense D405 + D435 Live Dashboard</title>
-  <style>
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-      background: #0f172a;
-      color: #f8fafc;
-      padding: 24px;
-    }
-    header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      margin-bottom: 24px;
-      padding-bottom: 16px;
-      border-bottom: 1px solid #1e293b;
-    }
-    h1 { font-size: 1.5rem; font-weight: 700; color: #38bdf8; }
-    .badge {
-      padding: 6px 12px;
-      border-radius: 9999px;
-      font-size: 0.85rem;
-      font-weight: 600;
-      background: #1e293b;
-      color: #94a3b8;
-    }
-    .badge.ok { background: #064e3b; color: #34d399; }
-    .badge.warn { background: #78350f; color: #fbbf24; }
-    .grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
-      gap: 20px;
-      margin-bottom: 20px;
-    }
-    .card {
-      background: #1e293b;
-      border: 1px solid #334155;
-      border-radius: 12px;
-      overflow: hidden;
-      box-shadow: 0 4px 12px rgba(0,0,0,0.3);
-    }
-    .card-header {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding: 12px 16px;
-      background: #0f172a;
-      border-bottom: 1px solid #334155;
-    }
-    .card-title { font-weight: 600; font-size: 1.05rem; }
-    .topic { font-family: monospace; font-size: 0.8rem; color: #94a3b8; margin-top: 2px; }
-    .video-wrap {
-      width: 100%;
-      aspect-ratio: 16 / 9;
-      background: #020617;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      position: relative;
-    }
-    .video-wrap img {
-      width: 100%;
-      height: 100%;
-      object-fit: contain;
-    }
-    .stats-bar {
-      display: flex;
-      gap: 16px;
-      padding: 10px 16px;
-      font-size: 0.85rem;
-      color: #cbd5e1;
-      background: #1e293b;
-    }
-    .stat span { color: #38bdf8; font-weight: 600; font-family: monospace; }
-    .status-panel {
-      background: #1e293b;
-      border: 1px solid #334155;
-      border-radius: 12px;
-      padding: 16px;
-    }
-    .status-panel h2 { font-size: 1rem; color: #38bdf8; margin-bottom: 10px; }
-    pre {
-      background: #0f172a;
-      padding: 12px;
-      border-radius: 8px;
-      font-family: monospace;
-      font-size: 0.85rem;
-      color: #e2e8f0;
-      overflow-x: auto;
-    }
-  </style>
-</head>
-<body>
-  <header>
-    <div>
-      <h1>FR3 Vision-Language-Action — Live Camera & ROS 2 Dashboard</h1>
-      <div class="topic">Streaming live from ROS 2 Jazzy topics without blocking USB V4L2 devices</div>
-    </div>
-    <div id="overall-badge" class="badge">Connecting...</div>
-  </header>
-
-  <div class="grid">
-    <div class="card">
-      <div class="card-header">
-        <div>
-          <div class="card-title">Intel RealSense D405 (Wrist Camera)</div>
-          <div class="topic">/camera/d405/color/image_rect_raw</div>
-        </div>
-        <div id="d405-badge" class="badge">Waiting</div>
-      </div>
-      <div class="video-wrap">
-        <img src="/stream/d405" alt="D405 Stream" />
-      </div>
-      <div class="stats-bar">
-        <div class="stat">FPS: <span id="d405-fps">0.0</span></div>
-        <div class="stat">Resolution: <span id="d405-res">-</span></div>
-        <div class="stat">Frames: <span id="d405-count">0</span></div>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="card-header">
-        <div>
-          <div class="card-title">Intel RealSense D435 (Overhead Camera)</div>
-          <div class="topic">/camera/d435/color/image_raw</div>
-        </div>
-        <div id="d435-badge" class="badge">Waiting</div>
-      </div>
-      <div class="video-wrap">
-        <img src="/stream/d435" alt="D435 Stream" />
-      </div>
-      <div class="stats-bar">
-        <div class="stat">FPS: <span id="d435-fps">0.0</span></div>
-        <div class="stat">Resolution: <span id="d435-res">-</span></div>
-        <div class="stat">Frames: <span id="d435-count">0</span></div>
-      </div>
-    </div>
-  </div>
-
-  <div class="status-panel">
-    <h2>FR3 Joint States & SmolVLA Status</h2>
-    <pre id="telemetry-json">Loading ROS 2 telemetry...</pre>
-  </div>
-
-  <script>
-    async function pollStats() {
-      try {
-        const res = await fetch('/api/status');
-        const data = await res.json();
-
-        for (const cam of ['d405', 'd435']) {
-          const info = data.cameras[cam];
-          document.getElementById(`${cam}-fps`).textContent = info.fps.toFixed(1);
-          document.getElementById(`${cam}-res`).textContent = info.resolution || '-';
-          document.getElementById(`${cam}-count`).textContent = info.count;
-          const badge = document.getElementById(`${cam}-badge`);
-          if (info.active) {
-            badge.textContent = 'LIVE';
-            badge.className = 'badge ok';
-          } else {
-            badge.textContent = 'NO SIGNAL';
-            badge.className = 'badge warn';
-          }
-        }
-
-        const overall = document.getElementById('overall-badge');
-        if (data.cameras.d405.active && data.cameras.d435.active) {
-          overall.textContent = 'BOTH CAMERAS STREAMING';
-          overall.className = 'badge ok';
-        } else {
-          overall.textContent = 'WAITING FOR CAMERA TOPICS';
-          overall.className = 'badge warn';
-        }
-
-        document.getElementById('telemetry-json').textContent = JSON.stringify({
-          vla_status: data.vla_status,
-          joint_positions: data.joints
-        }, null, 2);
-      } catch (e) {}
-    }
-    setInterval(pollStats, 500);
-    pollStats();
-  </script>
-</body>
-</html>
-"""
+MODES = ("PAUSED", "VLA_ACTIVE", "TELEOP")
+STALE_S = 1.0
+POLICY_NODE, BRIDGE_NODE = "vla_executor", "vla_crisp_bridge"
 
 
-class CameraDashboardNode(Node):
-    def __init__(self):
+class Dashboard(Node):
+    def __init__(self, task: str, display_only: bool = False):
         super().__init__("camera_web_dashboard")
+        self.display_only = display_only
         self.lock = threading.Lock()
-        self.frames = {"d405": None, "d435": None}
-        self.stats = {
-            "d405": {"count": 0, "fps": 0.0, "last_ts": 0.0, "resolution": "", "timestamps": []},
-            "d435": {"count": 0, "fps": 0.0, "last_ts": 0.0, "resolution": "", "timestamps": []},
-        }
-        self.joints = {}
-        self.vla_status = "Waiting for /vla/metrics..."
-        self.vla_instruction = "pick up the object"
-        self.supervisor_mode = "VLA_ACTIVE"
+        self.mode, self.task = "PAUSED", task
+        self.cmds: "queue.Queue[str]" = queue.Queue()
+        self.events = deque(maxlen=40)
+        self.jpeg = {"wrist": None, "overhead": None}
+        self.preview_t = {"wrist": deque(maxlen=10), "overhead": deque(maxlen=10)}
+        self.preview_src = {"wrist": "", "overhead": ""}
+        self.inputs, self.t_inputs = {}, {}                  # per source ("policy", "recorder"): last /vla/input_status and its arrival
+        self.gate, self.t_gate = {"state": "?", "reason": ""}, 0.0
+        self.recorder, self.t_recorder = {"state": "not running"}, 0.0
+        self.metrics, self.t_metrics = {}, 0.0
+        self.chunk_times = deque(maxlen=50)
+        self.controller = "?"
+        self.target_pose_pubs, self.nodes = [], []
 
-        for qos in (qos_profile_sensor_data, 10):
-            self.create_subscription(Image, "/camera/d405/color/image_rect_raw", lambda m: self._on_image("d405", m), qos)
-            self.create_subscription(Image, "/camera/d405/color/image_raw", lambda m: self._on_image("d405", m), qos)
-            self.create_subscription(Image, "/camera/d435/color/image_raw", lambda m: self._on_image("d435", m), qos)
-        self.create_subscription(JointState, "/joint_states", self._on_joints, 10)
-        self.create_subscription(JointState, "/isaac_joint_states", self._on_joints, qos_profile_sensor_data)
-        self.create_subscription(String, "/vla/status", self._on_vla, 10)
-        self.create_subscription(String, "/vla/instruction", self._on_instruction, 10)
-        self.create_subscription(String, "/supervisor/mode", self._on_mode, 10)
+        if not display_only:
+            self.mode_pub = self.create_publisher(String, "/supervisor/mode", 10)
+            self.task_pub = self.create_publisher(String, "/vla/instruction", 10)
+            self.rec_pub = self.create_publisher(String, "/recorder/command", 10)
+            self.create_subscription(String, "/supervisor/command", lambda m: self.cmds.put(m.data), 10)
+            self.create_timer(0.1, self._process_commands)
+            self.create_timer(0.5, self._publish_mode)
+        else:
+            self.create_subscription(String, "/supervisor/mode", lambda m: setattr(self, "mode", m.data), 10)
+        for key, topic in PREVIEW_TOPICS.items():
+            self.create_subscription(CompressedImage, topic, lambda m, k=key: self._on_preview(k, m), 2)
+        self.create_subscription(String, "/vla/input_status", self._on_inputs, 10)
+        self.create_subscription(String, "/safety_gate/status", self._on_gate, 10)
+        self.create_subscription(String, "/recorder/status", self._on_recorder, 10)
         self.create_subscription(Float32MultiArray, "/vla/metrics", self._on_metrics, 10)
+        self.create_subscription(Float32MultiArray, "/vla/action_chunk", lambda m: self.chunk_times.append(time.time()), 10)
 
-    def _on_image(self, cam: str, msg: Image):
+        from controller_manager_msgs.srv import ListControllers
+        from std_srvs.srv import Trigger
+        self.Trigger, self.ListControllers = Trigger, ListControllers
+        self.reset_cli = self.create_client(Trigger, "/safety_gate/reset")
+        self.lc_cli = self.create_client(ListControllers, "/controller_manager/list_controllers")
+        self._lc_pending = 0.0
+        self.create_timer(1.0, self._slow_checks)
+        self.event(f"dashboard started: mode {'(display only)' if display_only else 'PAUSED'}, task '{task}'")
+
+    # ------------------------------------------------------------------ inputs
+    def event(self, text):
+        with self.lock:
+            self.events.appendleft(f"{time.strftime('%H:%M:%S')}  {text}")
+        self.get_logger().info(text)
+
+    def _on_preview(self, key, m):
+        with self.lock:
+            self.jpeg[key] = bytes(m.data)
+            self.preview_t[key].append(time.time())
+            self.preview_src[key] = m.header.frame_id
+
+    def _on_inputs(self, m):
+        try:
+            d = json.loads(m.data)
+        except ValueError:
+            return
+        with self.lock:
+            self.inputs[d.get("source", "?")], self.t_inputs[d.get("source", "?")] = d, time.time()
+
+    def _on_gate(self, m):
+        try:
+            d = json.loads(m.data)
+        except ValueError:
+            return
+        with self.lock:
+            prev = self.gate.get("state")
+            self.gate, self.t_gate = d, time.time()
+        if d.get("state") != prev:
+            self.event(f"gate {prev} -> {d.get('state')} {d.get('reason', '')}".strip())
+
+    def _on_recorder(self, m):
+        try:
+            d = json.loads(m.data)
+        except ValueError:
+            return
+        with self.lock:
+            prev = self.recorder.get("last")
+            self.recorder, self.t_recorder = d, time.time()
+        if d.get("last") and d.get("last") != prev:
+            self.event(f"recorder: {d['last']}")
+
+    def _on_metrics(self, m):
+        d = list(m.data)
+        if len(d) >= 5:
+            with self.lock:
+                self.metrics = {"chunk": int(d[0]), "t_pre_ms": round(d[1]), "t_inf_ms": round(d[2]), "t_total_ms": round(d[3]),
+                                "picture_age_ms": round(d[4])}
+                self.t_metrics = time.time()
+
+    # ------------------------------------------------------------------ mode logic
+    def _policy_inputs(self):
+        """The policy node's own view of its inputs (None if it is not reporting)."""
+        with self.lock:
+            d, t = self.inputs.get("policy"), self.t_inputs.get("policy", 0.0)
+        return d if d is not None and time.time() - t < 3.0 else None
+
+    def readiness(self):
+        why = []
+        with self.lock:
+            gate, others = self.gate.get("state", "?"), [n for n in self.target_pose_pubs if not n.endswith(BRIDGE_NODE)]
+            nodes = list(self.nodes)
+        if gate == "TRIPPED":
+            why.append(f"gate TRIPPED ({self.gate.get('reason', '')}): reset it first")
+        if others:
+            why.append(f"{', '.join(others)} publishes /target_pose (VR tele-op?): stop it first")
+        if not any(n.endswith(POLICY_NODE) for n in nodes):
+            why.append("no policy node (vla_executor) running")
+        inp = self._policy_inputs()
+        if inp is None:
+            why.append("policy inputs not reported (/vla/input_status)")
+        else:
+            for k in ("wrist_age_s", "overhead_age_s", "joints_age_s"):
+                a = inp.get(k)
+                if a is None or a > STALE_S:
+                    why.append(f"policy {k[:-6]} {'never received' if a is None else f'stale ({a:.1f} s)'}")
+        return why
+
+    def set_mode(self, mode, why=""):
+        if mode not in MODES or self.display_only:
+            return
+        if mode == "VLA_ACTIVE":
+            blockers = self.readiness()
+            if blockers:
+                self.event("activate REFUSED: " + "; ".join(blockers))
+                return
+        with self.lock:
+            prev, self.mode = self.mode, mode
+        if prev != mode:
+            self.event(f"mode {prev} -> {mode}" + (f" ({why})" if why else ""))
+            self._publish_mode()
+
+    def _publish_mode(self):
+        with self.lock:
+            mode, task = self.mode, self.task
+        self.mode_pub.publish(String(data=mode))
+        self.task_pub.publish(String(data=task))
+
+    def _process_commands(self):
+        while not self.cmds.empty():
+            raw = self.cmds.get().strip()
+            cmd = raw.lower()
+            if cmd in ("pause", "stop_vla"):
+                self.set_mode("PAUSED", "command")
+            elif cmd == "activate":
+                self.set_mode("VLA_ACTIVE", "command")
+            elif cmd == "teleop":
+                self.set_mode("TELEOP", "command")
+            elif cmd.startswith("record_"):
+                sub = cmd[len("record_"):]
+                if sub in ("start", "stop", "discard", "toggle"):
+                    self.rec_pub.publish(String(data=sub))
+                    self.event(f"recorder command: {sub}")
+            elif cmd == "reset_gate":
+                if self.reset_cli.service_is_ready():
+                    self.reset_cli.call_async(self.Trigger.Request()).add_done_callback(
+                        lambda f: self.event(f"gate reset: {f.result().message if f.result() else 'no answer'}"))
+                else:
+                    self.event("gate reset: /safety_gate/reset not available")
+            elif cmd.startswith("task:"):
+                text = raw[5:].strip()
+                if text:
+                    with self.lock:
+                        self.task = text
+                    self.event(f"task set: '{text}'")
+                    self._publish_mode()
+            elif cmd:
+                self.event(f"unknown command '{raw}'")
+
+    def _slow_checks(self):
+        names = [f"{ns.rstrip('/')}/{n}" for n, ns in self.get_node_names_and_namespaces()]
+        pubs = [i.node_namespace.rstrip("/") + "/" + i.node_name for i in self.get_publishers_info_by_topic("/target_pose")]
+        with self.lock:
+            self.nodes, self.target_pose_pubs, mode = names, pubs, self.mode
+        if mode == "VLA_ACTIVE" and not self.display_only:
+            blockers = self.readiness()
+            if blockers:
+                self.set_mode("PAUSED", "auto: " + "; ".join(blockers))
+        if self.lc_cli.service_is_ready() and time.time() - self._lc_pending > 3.0:
+            self._lc_pending = time.time()
+
+            def done(f):
+                self._lc_pending = 0.0
+                try:
+                    active = [c.name for c in f.result().controller if c.state == "active" and "broadcaster" not in c.name]
+                    with self.lock:
+                        self.controller = ", ".join(active) or "none"
+                except Exception:  # noqa: BLE001
+                    pass
+            self.lc_cli.call_async(self.ListControllers.Request()).add_done_callback(done)
+
+    # ------------------------------------------------------------------ status for the page
+    def status(self):
         now = time.time()
         with self.lock:
-            st = self.stats[cam]
-            # Avoid duplicate trigger from dual QoS subscriptions within 5ms
-            if now - st["last_ts"] < 0.005:
-                return
-            st["last_ts"] = now
-            st["count"] += 1
-            st["resolution"] = f"{msg.width}x{msg.height} ({msg.encoding})"
-            st["timestamps"].append(now)
-            st["timestamps"] = [t for t in st["timestamps"] if now - t <= 2.0]
-            if len(st["timestamps"]) > 1:
-                st["fps"] = (len(st["timestamps"]) - 1) / (st["timestamps"][-1] - st["timestamps"][0])
+            chunks = [t for t in self.chunk_times if now - t < 5.0]
+            inputs = {k: dict(v, age_s=round(now - self.t_inputs[k], 1)) for k, v in self.inputs.items() if now - self.t_inputs[k] < 10}
+            src = inputs.get("policy") or inputs.get("recorder") or {}
+            prev = {k: {"hz": round((len(v) - 1) / (v[-1] - v[0]), 1) if len(v) > 2 and now - v[-1] < 3 else 0.0,
+                        "source": self.preview_src[k]} for k, v in self.preview_t.items()}
+            d = {
+                "mode": self.mode, "display_only": self.display_only, "task": self.task, "gate": self.gate, "controller": self.controller,
+                "preview": prev, "inputs": inputs,
+                "cameras": {"wrist": {"hz": src.get("wrist_hz"), "age_s": src.get("wrist_age_s")},
+                            "overhead": {"hz": src.get("overhead_hz"), "age_s": src.get("overhead_age_s")}},
+                "joints": src.get("joints"), "joints_age_s": src.get("joints_age_s"), "gripper_mm": src.get("gripper_mm"),
+                "policy": dict(self.metrics, chunk_hz=round(len(chunks) / 5.0, 1),
+                               running=any(n.endswith(POLICY_NODE) for n in self.nodes),
+                               age_s=round(now - self.t_metrics, 1) if self.t_metrics else None),
+                "bridge": {"running": any(n.endswith(BRIDGE_NODE) for n in self.nodes),
+                           "publishing": any(n.endswith(BRIDGE_NODE) for n in self.target_pose_pubs)},
+                "target_pose_publishers": self.target_pose_pubs,
+                "vr_teleop": any("vr" in n.lower() for n in self.target_pose_pubs + self.nodes),
+                "recorder": dict(self.recorder, alive=bool(self.t_recorder) and now - self.t_recorder < 3.0),
+                "events": list(self.events),
+            }
+        d["activate_blockers"] = self.readiness()
+        return d
 
-        try:
-            arr = np.frombuffer(msg.data, dtype=np.uint8)
-            if msg.encoding in ("rgb8", "bgr8"):
-                img = arr.reshape((msg.height, msg.width, 3))
-                if msg.encoding == "rgb8":
-                    img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
-            else:
-                img = arr.reshape((msg.height, msg.width, -1))
-            ok, jpeg = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
-            if ok:
-                with self.lock:
-                    self.frames[cam] = jpeg.tobytes()
-        except Exception:
+
+PAGE = r"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FR3 Dashboard</title><style>
+:root{--bg:#f4f5f7;--card:#fff;--fg:#1c1f24;--mut:#6b7280;--line:#e3e5e8;--ok:#15803d;--warn:#b45309;--bad:#b91c1c;--acc:#1d4ed8}
+@media (prefers-color-scheme:dark){:root{--bg:#121417;--card:#1b1e23;--fg:#e8eaed;--mut:#9aa0a6;--line:#2b2f36;--ok:#4ade80;--warn:#fbbf24;--bad:#f87171;--acc:#93b4ff}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,sans-serif}
+header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line);background:var(--card)}
+h1{font-size:16px;margin:0 12px 0 0}#mode{font-weight:700;font-size:18px;padding:4px 12px;border-radius:6px}
+.PAUSED{background:#6b728022}.VLA_ACTIVE{background:#15803d33;color:var(--ok)}.TELEOP{background:#1d4ed833;color:var(--acc)}
+button{font:inherit;padding:8px 14px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}
+button.big{font-weight:700}button.stop{background:var(--bad);color:#fff;border-color:var(--bad)}button.go{border-color:var(--ok);color:var(--ok)}
+button.rec{border-color:var(--bad);color:var(--bad)}button:disabled{opacity:.45;cursor:not-allowed}
+main{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:12px;padding:12px 16px}
+@media (max-width:900px){main{grid-template-columns:1fr}}
+.cams{display:grid;grid-template-columns:1fr 1fr;gap:8px}.cams img{width:100%;background:#000;border-radius:6px;aspect-ratio:1/1;object-fit:contain}
+.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin-bottom:10px}
+.card h2{font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--mut);margin:0 0 6px}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:2px 10px}.kv span:nth-child(odd){color:var(--mut)}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}#events{font:12px ui-monospace,monospace;max-height:220px;overflow:auto;white-space:pre-wrap}
+.row{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}input{font:inherit;padding:7px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--fg);flex:1;min-width:200px}
+#block{font-size:12px}.note{color:var(--mut);font-size:12px}</style></head><body>
+<header><h1>FR3 Dashboard</h1><span id="mode" class="PAUSED">PAUSED</span>
+<button class="stop big" onclick="cmd('pause')" title="Space">PAUSE</button>
+<button class="go big" id="act" onclick="cmd('activate')">Activate VLA</button>
+<button onclick="cmd('teleop')">Tele-op mode</button>
+<span style="flex:1"></span>
+<button class="rec" id="rs" onclick="cmd('record_start')">&#9679; Record</button>
+<button onclick="cmd('record_stop')">Stop &amp; save</button>
+<button onclick="cmd('record_discard')">Discard</button>
+<button onclick="cmd('reset_gate')">Reset gate</button></header>
+<main><section><div class="cams"><div><div class="card"><h2>Wrist (D405) <span id="cw"></span></h2><img src="/stream/wrist" alt="wrist camera preview"></div></div>
+<div><div class="card"><h2>Overhead (D435) <span id="co"></span></h2><img src="/stream/overhead" alt="overhead camera preview"></div></div></div>
+<div class="note">Previews: the 512x512 pictures the policy / recorder actually use, at most 2 per second (not the raw cameras).</div>
+<div class="card"><h2>Task</h2><div class="row"><input id="task"><button onclick="cmd('task:'+document.getElementById('task').value)">Set task</button></div></div>
+<div class="card"><h2>Events</h2><div id="events"></div></div></section>
+<section><div class="card"><h2>Activation</h2><div id="block"></div></div>
+<div class="card"><h2>Safety gate</h2><div class="kv" id="gate"></div></div>
+<div class="card"><h2>Policy inputs and bridge</h2><div class="kv" id="pol"></div></div>
+<div class="card"><h2>Recorder</h2><div class="kv" id="rec"></div></div>
+<div class="card"><h2>Robot</h2><div class="kv" id="rob"></div></div></section></main>
+<script>
+let typing=false;const T=document.getElementById('task');T.onfocus=()=>typing=true;T.onblur=()=>typing=false;
+async function cmd(c){await fetch('/api/cmd',{method:'POST',body:c});poll()}
+document.onkeydown=e=>{if(e.code==='Space'&&document.activeElement!==T){e.preventDefault();cmd('pause')}};
+const kv=(el,rows)=>document.getElementById(el).innerHTML=rows.map(([k,v,c])=>`<span>${k}</span><span class="${c||''}">${v??'-'}</span>`).join('');
+const age=a=>a==null?'never':a+' s';
+async function poll(){try{const s=await (await fetch('/api/status')).json();
+const m=document.getElementById('mode');m.textContent=s.mode+(s.display_only?' (display only)':'');m.className=s.mode;if(!typing)T.value=s.task;
+const b=s.activate_blockers;document.getElementById('act').disabled=b.length>0||s.display_only;
+document.getElementById('block').innerHTML=b.length?b.map(x=>`<div class="warn">&#9888; ${x}</div>`).join(''):'<span class="ok">ready to activate</span>';
+document.getElementById('cw').textContent=`preview ${s.preview.wrist.hz}/s ${s.preview.wrist.source}`;document.getElementById('co').textContent=`preview ${s.preview.overhead.hz}/s ${s.preview.overhead.source}`;
+const g=s.gate.state;kv('gate',[['state',g,g==='TRIPPED'?'bad':(g==='PASS'||g==='HOLD'?'ok':'warn')],['reason',s.gate.reason||''],['controller',s.controller],
+ ['/target_pose from',(s.target_pose_publishers||[]).join(', ')||'nobody'],['VR tele-op',s.vr_teleop?'running':'not seen',s.vr_teleop?'warn':'']]);
+const p=s.policy,c=s.cameras;kv('pol',[['policy node',p.running?'running':'not running',p.running?'ok':'bad'],
+ ['wrist camera',c.wrist.hz!=null?`${c.wrist.hz} Hz, ${age(c.wrist.age_s)} old`:null,c.wrist.age_s>1?'bad':''],
+ ['overhead camera',c.overhead.hz!=null?`${c.overhead.hz} Hz, ${age(c.overhead.age_s)} old`:null,c.overhead.age_s>1?'bad':''],
+ ['chunks',`${p.chunk_hz} /s`],['inference',p.t_inf_ms!=null?p.t_inf_ms+' ms':null],['picture age',p.picture_age_ms!=null?p.picture_age_ms+' ms':null],
+ ['bridge',s.bridge.running?(s.bridge.publishing?'streaming':'idle (no publishers)'):'not running']]);
+const r=s.recorder;kv('rec',[['state',r.alive?r.state:'not running',r.state==='RECORDING'?'bad':(r.alive?'ok':'warn')],['frames',r.state==='RECORDING'?`${r.frames} (${r.seconds} s)`:null],
+ ['task',r.task],['episodes',r.episodes],['last',r.last],['warning',r.warning,'warn'],['dataset',r.dataset]]);
+document.getElementById('rs').disabled=!r.alive||r.state==='RECORDING'||s.display_only;
+kv('rob',[['joints',s.joints?s.joints.join('  '):null],['gripper',s.gripper_mm!=null?s.gripper_mm+' mm':null],['joint data age',age(s.joints_age_s),s.joints_age_s>1?'bad':'']]);
+document.getElementById('events').textContent=s.events.join('\n');}catch(e){document.getElementById('block').innerHTML='<span class="bad">dashboard not reachable</span>'}}
+setInterval(poll,500);poll();</script></body></html>"""
+
+
+def serve(dash: Dashboard, port: int):
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
             pass
 
-    def _on_joints(self, msg: JointState):
-        with self.lock:
-            self.joints = {k: round(v, 4) for k, v in zip(msg.name, msg.position)}
-
-    def _on_vla(self, msg: String):
-        with self.lock:
-            self.vla_status = msg.data
-
-    def _on_instruction(self, msg: String):
-        with self.lock:
-            self.vla_instruction = msg.data
-
-    def _on_mode(self, msg: String):
-        with self.lock:
-            self.supervisor_mode = msg.data
-
-    def _on_metrics(self, msg: Float32MultiArray):
-        if len(msg.data) >= 5:
-            cid, t_pre, t_inf, t_tot, obs_age = msg.data[:5]
-            with self.lock:
-                self.vla_status = (
-                    f"ACTIVE ({self.supervisor_mode}) | Task: '{self.vla_instruction}' | "
-                    f"Chunk #{int(cid)} | T_inf={t_inf:.1f}ms | T_tot={t_tot:.1f}ms | obs_age={obs_age:.1f}ms"
-                )
-
-    def get_placeholder_jpeg(self, title: str) -> bytes:
-        img = np.zeros((360, 640, 3), dtype=np.uint8)
-        img[:] = (23, 15, 2)
-        cv2.putText(img, title, (40, 160), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (248, 189, 56), 2)
-        cv2.putText(img, "Waiting for ROS 2 camera topic...", (40, 210), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (160, 160, 160), 1)
-        _, jpeg = cv2.imencode(".jpg", img)
-        return jpeg.tobytes()
-
-
-def make_handler(node: CameraDashboardNode):
-    class Handler(BaseHTTPRequestHandler):
-        def log_message(self, format, *args):
-            pass
+        def _send(self, code, ctype, body):
+            self.send_response(code)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
 
         def do_GET(self):
-            if self.path == "/" or self.path.startswith("/index"):
-                body = HTML_PAGE.encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+            if self.path in ("/", "/index.html"):
+                self._send(200, "text/html; charset=utf-8", PAGE.encode())
             elif self.path == "/api/status":
-                now = time.time()
-                with node.lock:
-                    payload = {
-                        "cameras": {
-                            cam: {
-                                "count": node.stats[cam]["count"],
-                                "fps": node.stats[cam]["fps"] if now - node.stats[cam]["last_ts"] < 2.0 else 0.0,
-                                "resolution": node.stats[cam]["resolution"],
-                                "active": (now - node.stats[cam]["last_ts"]) < 2.0,
-                            }
-                            for cam in ("d405", "d435")
-                        },
-                        "joints": node.joints,
-                        "vla_status": node.vla_status,
-                    }
-                body = json.dumps(payload).encode("utf-8")
+                self._send(200, "application/json", json.dumps(dash.status()).encode())
+            elif self.path.startswith("/stream/"):
+                key = {"wrist": "wrist", "d405": "wrist", "overhead": "overhead", "d435": "overhead"}.get(self.path.split("/")[-1])
+                if key is None:
+                    return self._send(404, "text/plain", b"not found")
                 self.send_response(200)
-                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
                 self.end_headers()
-                self.wfile.write(body)
-            elif self.path in ("/stream/d405", "/stream/d435"):
-                cam = self.path.split("/")[-1]
-                self.send_response(200)
-                self.send_header("Age", "0")
-                self.send_header("Cache-Control", "no-cache, private")
-                self.send_header("Pragma", "no-cache")
-                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=FRAME")
-                self.end_headers()
+                last = None
                 try:
                     while True:
-                        with node.lock:
-                            frame = node.frames.get(cam)
-                        if frame is None:
-                            frame = node.get_placeholder_jpeg(f"Camera {cam.upper()}")
-                        self.wfile.write(b"--FRAME\r\n")
-                        self.send_header("Content-Type", "image/jpeg")
-                        self.send_header("Content-Length", str(len(frame)))
-                        self.end_headers()
-                        self.wfile.write(frame)
-                        self.wfile.write(b"\r\n")
-                        time.sleep(0.05)
-                except Exception:
+                        with dash.lock:
+                            jpg = dash.jpeg[key]
+                        if jpg is not None and jpg is not last:
+                            self.wfile.write(b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n")
+                            last = jpg
+                        time.sleep(0.1)
+                except (BrokenPipeError, ConnectionResetError):
                     pass
             else:
-                self.send_error(404)
+                self._send(404, "text/plain", b"not found")
 
-    return Handler
+        def do_POST(self):
+            if self.path == "/api/cmd" and not dash.display_only:
+                body = self.rfile.read(int(self.headers.get("Content-Length", 0) or 0)).decode("utf-8", "replace")
+                dash.cmds.put(body)
+                self._send(200, "application/json", b'{"ok":true}')
+            else:
+                self._send(404, "text/plain", b"not found")
+
+    httpd = ThreadingHTTPServer(("0.0.0.0", port), H)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    dash.get_logger().info(f"dashboard: http://localhost:{port}")
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--port", type=int, default=8080)
-    args = parser.parse_args()
-
-    rclpy.init()
-    node = CameraDashboardNode()
-    spin_thread = threading.Thread(target=rclpy.spin, args=(node,), daemon=True)
-    spin_thread.start()
-
-    server = ThreadingHTTPServer(("0.0.0.0", args.port), make_handler(node))
-    print(f"\n==================================================================")
-    print(f" Live Camera Web Dashboard running at: http://localhost:{args.port}")
-    print(f"==================================================================\n", flush=True)
+    ap = argparse.ArgumentParser(description="FR3 dashboard and supervisor")
+    ap.add_argument("--port", type=int, default=8080)
+    ap.add_argument("--task", default=DEFAULT_TASK)
+    ap.add_argument("--display-only", action="store_true", help="show only: publish no mode / task (core/launch --test, where the tester sets them)")
+    args, ros_args = ap.parse_known_args()
+    rclpy.init(args=ros_args)
+    dash = Dashboard(args.task, display_only=args.display_only)
+    serve(dash, args.port)
     try:
-        server.serve_forever()
-    except KeyboardInterrupt:
+        rclpy.spin(dash)
+    except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
         pass
     finally:
-        server.server_close()
-        node.destroy_node()
-        rclpy.shutdown()
+        if not dash.display_only:
+            dash.mode_pub.publish(String(data="PAUSED"))
+        dash.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":

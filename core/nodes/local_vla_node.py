@@ -20,6 +20,7 @@ import torch
 import torch.nn.functional as F
 
 import rclpy
+import rclpy.executors
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import Image, JointState
@@ -56,7 +57,7 @@ class ObservationLatch(Node):
         self.latest_d435: np.ndarray | None = None
         self.latest_q: np.ndarray | None = None
         self.latest_instruction: str = "pick up the object"
-        # Starts PAUSED: the policy commands nothing until a supervisor (core/nodes/supervisor_node.py, the eval driver, or
+        # Starts PAUSED: the policy commands nothing until a supervisor (core/nodes/camera_web_dashboard.py, the eval driver, or
         # `ros2 topic pub /supervisor/mode ...`) says VLA_ACTIVE. Before 2026-12-08 it started active.
         self.latest_mode: str = "PAUSED"
 
@@ -184,6 +185,34 @@ class ObservationLatch(Node):
             with self._lock:
                 self.latest_mode = mode
 
+    def enable_status(self, preview=None, period=1.0, source="policy"):
+        """1 Hz /vla/input_status (JSON: picture and joint ages / rates, mode, how the state was matched) and, while the policy is not
+        active, an idle preview (raw frames, letterboxed in the preview thread). The dashboard reads these instead of the cameras."""
+        import json
+        self._status_pub = self.create_publisher(String, "/vla/input_status", 10)
+        self._status_prev = (time.monotonic(), list(self.n_images))
+
+        def tick():
+            now = time.monotonic()
+            t0, n0 = self._status_prev
+            dt = max(now - t0, 1e-3)
+            with self._lock:
+                d = {"source": source, "mode": self.latest_mode,
+                     "wrist_age_s": None if self.recv_time_d405 is None else round(now - self.recv_time_d405, 3),
+                     "overhead_age_s": None if self.recv_time_d435 is None else round(now - self.recv_time_d435, 3),
+                     "joints_age_s": None if self.recv_time_q is None else round(now - self.recv_time_q, 3),
+                     "wrist_hz": round((self.n_images[0] - n0[0]) / dt, 1), "overhead_hz": round((self.n_images[1] - n0[1]) / dt, 1),
+                     "joint_history_s": round(self._q_hist[-1][0] - self._q_hist[0][0], 2) if len(self._q_hist) > 1 else 0.0,
+                     "joints": None if self.latest_q is None else [round(float(v), 3) for v in self.latest_q[:7]],
+                     "gripper_mm": None if self.latest_q is None else round(2000.0 * float(self.latest_q[7]), 1),
+                     "stamp": time.time()}
+                w, o, st = self.latest_d405, self.latest_d435, self.header_stamp_d405
+            self._status_prev = (now, list(self.n_images))
+            self._status_pub.publish(String(data=json.dumps(d)))
+            if preview is not None and d["mode"] not in ("VLA_ACTIVE", "ACTIVE", "RUN") and w is not None and o is not None:
+                preview.offer(w, o, st, letterbox=True)
+        self.create_timer(period, tick)
+
     def _q_at(self, t: float):
         """Joint state at wall time t (linear between the two nearest samples; caller holds the lock). Falls back to the newest state when
         the history does not cover t (pictures without usable stamps, or older than the history)."""
@@ -282,6 +311,11 @@ class VlaExecutor(Node):
 
         self.chunk_pub = self.create_publisher(Float32MultiArray, "/vla/action_chunk", 10)
         self.metrics_pub = self.create_publisher(Float32MultiArray, "/vla/metrics", 10)
+        # Dashboard preview: the exact 512x512 pictures the model was given, <= 2 Hz, JPEG-encoded in a background thread after the
+        # chunk is published (vla_core/preview.py). Never on the control path.
+        from vla_core.preview import PreviewPublisher
+        self.preview = PreviewPublisher(self, source="policy", max_hz=2.0)
+        self._preview_frames = None
 
         self.get_logger().info(f"Loading SmolVLA policy '{model_id}' on {self.device}...")
         self.policy = SmolVLAPolicy.from_pretrained(model_id).to(self.device)
@@ -353,9 +387,10 @@ class VlaExecutor(Node):
         t0 = time.perf_counter()
 
         # 1. Preprocess: images + 8-DoF joint state + language task
-        t_d435 = self._rgb_to_tensor(snap["d435_rgb"])  # Overhead camera
-        t_d405 = self._rgb_to_tensor(snap["d405_rgb"])  # Wrist camera
-
+        r435, r405 = resize_rgb(snap["d435_rgb"]), resize_rgb(snap["d405_rgb"])   # the 512x512 letterbox the model sees
+        t_d435 = self._rgb_to_tensor(r435)  # Overhead camera
+        t_d405 = self._rgb_to_tensor(r405)  # Wrist camera
+        self._preview_frames = (r405, r435, snap["obs_stamp"])
         raw_obs = {}
         for idx, k in enumerate(self.img_keys):
             if idx == 0:
@@ -448,7 +483,8 @@ class VlaExecutor(Node):
             float(snap["obs_age_ms"]),
         ]
         self.metrics_pub.publish(metrics_msg)
-
+        if self._preview_frames is not None:
+            self.preview.offer(*self._preview_frames)
         self.get_logger().info(
             f"[Chunk #{self.chunk_id}] shape=(50, 8) | "
             f"T_pre={t_preprocess_ms:.1f}ms | T_inf={t_inference_ms:.1f}ms | "
@@ -495,21 +531,21 @@ def main():
         f"VlaExecutor loop running at {args.rate_hz:.1f} Hz. Publishing (50, 8) chunks to /vla/action_chunk."
     )
 
+    # The latch is spun in its own thread, continuously, also while the GPU runs: before 2026-12-08 it was drained for a moment between
+    # inferences only, so the joint history (1 kHz /joint_states) held just a few samples from just before each drain, the state at the
+    # pictures' stamp was usually not in it (silent fallback to the newest state), and pictures were picked up late.
+    latch_node.enable_status(preview=executor_node.preview)
+    latch_exec = rclpy.executors.SingleThreadedExecutor()
+    latch_exec.add_node(latch_node)
+    threading.Thread(target=latch_exec.spin, daemon=True, name="observation-latch").start()
+
     try:
         while rclpy.ok():
             t_loop = time.monotonic()
-            # Drain all pending ROS 2 sensor callbacks into the latest-state latch
-            while rclpy.ok():
-                rclpy.spin_once(latch_node, timeout_sec=0.0)
-                # Stop draining once no more immediate messages are waiting
-                break
-            for _ in range(15):
-                rclpy.spin_once(latch_node, timeout_sec=0.001)
-
-            # Run 1 uninterrupted GPU inference step (~200 ms)
+            # Run 1 uninterrupted GPU inference step
             ran = executor_node.inference_step()
             if not ran:
-                rclpy.spin_once(latch_node, timeout_sec=0.05)
+                time.sleep(0.05)
                 continue
 
             elapsed = time.monotonic() - t_loop

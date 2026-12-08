@@ -9,7 +9,7 @@
 #
 # Since 2026-12-08:
 #   * VLA_MODEL must name the checkpoint (pretrained_model_merged); there is no silent fallback to the untrained smolvla_base.
-#   * The supervisor (core/nodes/supervisor_node.py, http://localhost:8080) owns /supervisor/mode and starts PAUSED: the policy
+#   * The dashboard (core/nodes/camera_web_dashboard.py, http://localhost:8080) owns /supervisor/mode and starts PAUSED: the policy
 #     commands nothing until you press "Activate VLA" (or publish VLA_ACTIVE). Not started with --test (the tester sets the mode).
 #   * --realsense never falls back to simulated images: no cameras = abort (fake pictures must never drive a real arm).
 #   Example (lab):  VLA_MODEL=/root/fr3_vla_ws/data/outputs/RUN/checkpoints/last/pretrained_model_merged vla rb realsense
@@ -92,11 +92,11 @@ echo "=== Starting rosbridge (ws://localhost:9090) ==="
 ros2 launch rosbridge_server rosbridge_websocket_launch.xml >/dev/null 2>&1 &
 PIDS+=($!)
 if [ "$MODE" == "--test" ]; then
-    python3 /root/fr3_vla_ws/core/nodes/camera_web_dashboard.py --port 8080 &
+    python3 /root/fr3_vla_ws/core/nodes/camera_web_dashboard.py --port 8080 --display-only &
     PIDS+=($!)
 else
-    echo "=== Starting the supervisor (http://localhost:8080): mode PAUSED until you activate ==="
-    python3 /root/fr3_vla_ws/core/nodes/supervisor_node.py --port 8080 &
+    echo "=== Starting the dashboard / supervisor (http://localhost:8080): mode PAUSED until you activate ==="
+    python3 /root/fr3_vla_ws/core/nodes/camera_web_dashboard.py --port 8080 &
     PIDS+=($!)
 fi
 

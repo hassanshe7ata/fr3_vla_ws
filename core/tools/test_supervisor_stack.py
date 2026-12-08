@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline end-to-end test of the lab control path on FAKE sensors (no robot, no twin, no GPU): supervisor + recorder + bridge.
+"""Offline end-to-end test of the lab control path on FAKE sensors (no robot, no twin, no GPU): dashboard/supervisor + recorder + bridge.
 
 Run inside the container on a private ROS domain so nothing real hears it:
     ROS_DOMAIN_ID=77 ./start-vla.sh bash -c "source /opt/ros/jazzy/setup.bash; python3 core/tools/test_supervisor_stack.py --urdf FILE"
@@ -110,20 +110,25 @@ def cmd(c, wait=1.5):
 
 
 logs = open(WS / "logs" / "test_supervisor_procs.log", "w")
-procs = [subprocess.Popen([sys.executable, str(WS / "core/nodes/supervisor_node.py"), "--port", str(a.port), "--task", "test task alpha"], stdout=logs, stderr=subprocess.STDOUT),
+procs = [subprocess.Popen([sys.executable, str(WS / "core/nodes/camera_web_dashboard.py"), "--port", str(a.port), "--task", "test task alpha"], stdout=logs, stderr=subprocess.STDOUT),
          subprocess.Popen([sys.executable, str(WS / "reality/nodes/dataset_recorder_node.py"), "--root", str(ROOT), "--repo-id", "test/supervisor"], stdout=logs, stderr=subprocess.STDOUT),
          subprocess.Popen([sys.executable, str(WS / "core/nodes/vla_bridge_node.py"), "--mode", "cartesian"], stdout=logs, stderr=subprocess.STDOUT)]
 try:
     spin(12)
     s = api("/api/status")
     check("starts PAUSED", s["mode"] == "PAUSED" and modes and modes[-1] == "PAUSED", s["mode"])
-    check("cameras seen", s["cameras"]["wrist"]["hz"] > 5 and s["cameras"]["overhead"]["hz"] > 5, str(s["cameras"]))
+    check("previews arrive (recorder, <= 2/s, 512x512 JPEG)", 0.5 < s["preview"]["wrist"]["hz"] <= 2.5 and s["preview"]["overhead"]["source"] == "recorder", str(s["preview"]))
+    check("dashboard subscribes to no camera / joint stream", not any(i.node_name == "camera_web_dashboard" for t in ("/camera/d405/color/image_rect_raw",
+          "/camera/d435/color/image_raw", "/joint_states", "/current_pose") for i in fake.get_subscriptions_info_by_topic(t)))
     check("activation blocked without policy node", any("policy" in b for b in s["activate_blockers"]), str(s["activate_blockers"]))
     s = cmd("activate")
     check("activate refused without policy node", s["mode"] == "PAUSED")
 
-    pol = rclpy.create_node("vla_executor")                       # stands in for local_vla_node
-    spin(2.5)
+    pol = rclpy.create_node("vla_executor")                       # stands in for local_vla_node, incl. its /vla/input_status
+    pol_pub = pol.create_publisher(String, "/vla/input_status", 10)
+    fake.create_timer(1.0, lambda: pol_pub.publish(String(data=json.dumps({"source": "policy", "wrist_age_s": 0.03, "overhead_age_s": 0.03,
+                      "joints_age_s": 0.001, "wrist_hz": 30, "overhead_hz": 30, "joints": [0.0] * 7, "gripper_mm": 60.0}))))
+    spin(3.5)
     s = api("/api/status")
     check("ready once the policy node exists", s["activate_blockers"] == [], str(s["activate_blockers"]))
     s = cmd("activate")
@@ -165,7 +170,7 @@ try:
     s = cmd("task:insert the orange peg")
     check("task broadcast", s["task"] == "insert the orange peg")
     s = cmd("record_start", 3.0)
-    check("recording", s["recorder"]["state"] == "RECORDING" and s["recorder"]["frames"] > 30, str(s["recorder"]))
+    check("recording", s["recorder"]["state"] == "RECORDING" and s["recorder"]["frames"] > 10, str(s["recorder"]))   # rate: separate, load-aware check
     s = cmd("record_stop", 1.0)
     for _ in range(60):
         s = api("/api/status")

@@ -57,6 +57,12 @@ class DatasetRecorder(ObservationLatch):
         # fps grid when saved (dataset time = real time).
         self.create_timer(1.0 / fps, self._record_step, callback_group=MutuallyExclusiveCallbackGroup())
         self.create_timer(0.5, self._publish_status)
+        # Dashboard preview (vla_core/preview.py, <= 2 Hz, background JPEG): the recorded frames while recording, else the latest
+        # pictures letterboxed at 2 Hz, so the tele-op operator sees the cameras without the dashboard subscribing to them.
+        from vla_core.preview import PreviewPublisher
+        self.preview = PreviewPublisher(self, source="recorder", max_hz=2.0)
+        self.create_timer(0.5, self._idle_preview)
+        self.enable_status(preview=None, source="recorder")          # /vla/input_status for the dashboard (tele-op sessions have no policy)
         self.get_logger().info(f"Recorder ready ({fps:.0f} Hz) -> {root}. Commands on /recorder/command: start | stop | discard | toggle")
 
     # ---------------------------------------------------------------- commands
@@ -120,8 +126,17 @@ class DatasetRecorder(ObservationLatch):
         self.frames["overhead"].append(resize_rgb(snap["d435_rgb"]))
         self.frames["wrist"].append(resize_rgb(snap["d405_rgb"]))
         self.frames["state"].append(snap["q_state"].astype(np.float32))
+        self.preview.offer(self.frames["wrist"][-1], self.frames["overhead"][-1], snap["obs_stamp"])
         self.diag["step_ms"] = round(1000 * (time.perf_counter() - t_tick), 1)
         self.diag["images_received"] = list(self.n_images)
+
+    def _idle_preview(self):
+        if self.recording:
+            return
+        with self._lock:
+            w, o, stamp = self.latest_d405, self.latest_d435, self.header_stamp_d405
+        if w is not None and o is not None:
+            self.preview.offer(w, o, stamp, letterbox=True)       # letterboxed in the preview thread, not here
 
     def _writer(self):
         while True:
