@@ -62,6 +62,13 @@ class ObservationLatch(Node):
         self.recv_time_q: float | None = None
         self.header_stamp_d405: tuple[int, int] = (0, 0)
         self.header_stamp_d435: tuple[int, int] = (0, 0)
+        # Joint states of the last ~3 s by header stamp: the snapshot pairs the pictures with the joint state AT THE PICTURES' STAMP,
+        # as in every training frame (picture and state of the same instant). The twin's live cameras are ~130-350 ms old when they
+        # arrive (stamped with the joint state they show); pairing them with the newest joint state told the policy the arm was ahead
+        # of what it saw (fixed 2026-12-08).
+        from collections import deque
+        self._q_hist = deque(maxlen=4000)        # (t wall seconds, q)
+        self.q_match_info = ""
 
         # Subscribers from RealSense / Isaac Sim (Cameras, Instruction, Supervisor Mode)
         # Note: RealSense D435 publishes color/image_raw while D405 publishes color/image_rect_raw
@@ -162,9 +169,12 @@ class ObservationLatch(Node):
             return
 
         now = time.monotonic()
+        st = msg.header.stamp
+        t = st.sec + st.nanosec * 1e-9 if st.sec >= 1_000_000_000 else time.time()
         with self._lock:
             self.latest_q = q
             self.recv_time_q = now
+            self._q_hist.append((t, q))
 
     def _on_instruction(self, msg: String):
         text = msg.data.strip()
@@ -177,6 +187,25 @@ class ObservationLatch(Node):
         if mode:
             with self._lock:
                 self.latest_mode = mode
+
+    def _q_at(self, t: float):
+        """Joint state at wall time t (linear between the two nearest samples; caller holds the lock). Falls back to the newest state when
+        the history does not cover t (pictures without usable stamps, or older than the history)."""
+        h = self._q_hist
+        if len(h) < 2 or not (h[0][0] <= t <= h[-1][0] + 0.05):
+            return self.latest_q.copy(), "latest (no history at the picture stamp)"
+        lo, hi = 0, len(h) - 1
+        while hi - lo > 1:                       # binary search on the time-ordered deque
+            mid = (lo + hi) // 2
+            if h[mid][0] <= t:
+                lo = mid
+            else:
+                hi = mid
+        (t0, q0), (t1, q1) = h[lo], h[hi]
+        if t >= t1:
+            return q1.copy(), f"at stamp ({1000 * (t - t1):.0f} ms after the last state)"
+        a = 0.0 if t1 <= t0 else (t - t0) / (t1 - t0)
+        return ((1 - a) * q0 + a * q1).astype(np.float32), f"at stamp (lag behind newest {1000 * (h[-1][0] - t):.0f} ms)"
 
     def get_ready_snapshot(self) -> tuple[bool, str, dict | None]:
         """
@@ -206,13 +235,20 @@ class ObservationLatch(Node):
             t435 = self.header_stamp_d435[0] + self.header_stamp_d435[1] * 1e-9
             obs_stamp = self.header_stamp_d405 if t405 <= t435 else self.header_stamp_d435
 
+            t_obs = min(t405, t435)
+            q_obs, q_info = self._q_at(t_obs)
+            # true age of the pictures: their stamp against the wall clock (receipt age alone misses the render time)
+            stamp_age = time.time() - t_obs
+            obs_age = stamp_age if 0.0 <= stamp_age < 5.0 else max(age_d405, age_d435)
+
             snapshot = {
                 "d405_rgb": self.latest_d405.copy(),
                 "d435_rgb": self.latest_d435.copy(),
-                "q_state": self.latest_q.copy(),
+                "q_state": q_obs,
                 "task": self.latest_instruction,
                 "obs_stamp": obs_stamp,
-                "obs_age_ms": float(max(age_d405, age_d435) * 1000.0),
+                "obs_age_ms": float(obs_age * 1000.0),
+                "q_match": q_info,
             }
             return True, "OK", snapshot
 
@@ -418,7 +454,7 @@ class VlaExecutor(Node):
         self.get_logger().info(
             f"[Chunk #{self.chunk_id}] shape=(50, 8) | "
             f"T_pre={t_preprocess_ms:.1f}ms | T_inf={t_inference_ms:.1f}ms | "
-            f"T_total={t_total_ms:.1f}ms"
+            f"T_total={t_total_ms:.1f}ms | picture age {snap['obs_age_ms']:.0f}ms | state {snap['q_match']}"
         )
         return True
 

@@ -403,6 +403,8 @@ Inside the container (or from the host with the symlink of section 2). Full tabl
 | eval resets time out | the policy was commanding during the reset; the driver pauses it (`/supervisor/mode PAUSED`) around resets |
 | arm jerks, speed trips, chunk `skipped d=30+` in the bridge log | chunks arrive too late: turn RTC off, keep the GPU free of other jobs |
 | eval video looks fast or stuttering | videos before 7 Dec 2026 were written at a fixed 8 fps; the driver now writes real-time video |
+| eval video looks jerky (steps) | the twin's live cameras render ~6.6 pictures/s, each held until the next; the arm itself moves smoothly. Training data is 30 fps (checked: no out-of-order frames; image jumps only where the gripper closes). The policy uses one picture per chunk, so the rate only limits reaction time |
+| picture and joint state from different times | fixed 8 Dec 2026: `local_vla_node` pairs the pictures with the joint state at the pictures' stamp (as in training), not the newest one; the chunk log prints `picture age` and `state at stamp` |
 | `Permission denied` on `data/` from the host | root-owned (written by the container): use the container or `sudo` |
 | policy picks the wrong peg / squashed-looking images | a 256-era checkpoint or dataset with the current preprocessing; retrain on the 512 dataset |
 
