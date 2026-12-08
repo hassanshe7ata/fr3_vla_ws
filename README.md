@@ -5,7 +5,8 @@ hole"). It records demonstrations from the digital twin, trains SmolVLA with LoR
 ASU-FR3 CRISP control stack and its safety gate, in simulation or on the real arm.
 
 **Documentation: [USER_GUIDE.md](USER_GUIDE.md)** (install, recording, training, evaluation, lab use, safety, troubleshooting,
-results). Command line: [vla_lib/README.md](vla_lib/README.md). Earlier development notes: [NOTES_2026-12.md](NOTES_2026-12.md).
+results). Command line: [vla_lib/README.md](vla_lib/README.md). Earlier development notes: [NOTES_2026-12.md](NOTES_2026-12.md). Changes since the
+original stack: [IMPROVEMENTS.md](IMPROVEMENTS.md).
 
 The digital twin (MuJoCo + CRISP physics, Isaac Sim cameras) is a separate repository:
 [mujoco-isaac-integeration](https://github.com/hassanshe7ata/mujoco-isaac-integeration).
@@ -33,8 +34,8 @@ sim/tools/eval_closed_loop.sh --model /root/fr3_vla_ws/data/outputs/MY_RUN/check
 Checkpoint for the lab on 8 Dec 2026: run 3 (trained on the OLD red peg and blue block; expect approaching, not solving; task text
 "pick up the red peg and insert it into the blue hole"). It is not in git (0.9 GB): it ships as `fr3_vla_lab_run3.zip` (checkpoint
 + SmolVLM2 backbone + `pylib/` transformers 5.5 overlay + LAB_SETUP.md). Build the image on the lab PC, copy the checkpoint to
-`data/outputs/run3_lora_v3_512` and `pylib/` to `.pylib` (required: the built image gets transformers 5.22, which breaks SmolVLA),
-as LAB_SETUP.md describes. For the first runs: `VLA_SPEED_LIMIT_FRAC=0.2` and `ros2 param set /safety_gate max_lin_speed 0.10`.
+`data/outputs/run3_lora_v3_512`, as LAB_SETUP.md describes. A fresh build pins transformers 5.5 (Dockerfile); copy `pylib/` to
+`.pylib` only for an image built before 7 Dec 2026 (transformers 5.22 breaks SmolVLA). For the first runs: `VLA_SPEED_LIMIT_FRAC=0.2` and `ros2 param set /safety_gate max_lin_speed 0.10`.
 
 `VLA_NET=lab VLA_MODEL=/root/fr3_vla_ws/data/outputs/run3_lora_v3_512 ./start-vla.sh`, then `vla rb realsense`: cameras, the dashboard (http://localhost:8080, starts
 PAUSED, the only way to activate the policy), the Cartesian bridge and the policy. VR tele-op recording: `vla rec --commands` with the
