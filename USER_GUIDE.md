@@ -45,7 +45,8 @@ The twin itself (MuJoCo + CRISP physics, Isaac Sim rendering) has its own docume
 
 * **Task:** "pick up the red peg and insert it into the blue hole". Spare yellow and green pegs are distractors. Each seed is a
   different layout (seed 0 = nominal).
-* **Policy:** SmolVLA (LeRobot 0.6.1), fine-tuned with LoRA from `Arangol18/franka-lift-bottle-smolvla-base-60k` (Franka, joint space).
+* **Policy:** SmolVLA (LeRobot 0.6.1), fine-tuned from `Arangol18/franka-lift-bottle-smolvla-base-60k` (Franka, joint space) with the
+  standard SmolVLA recipe (action expert trains, VLM and vision encoder frozen). Runs 1-3 used LoRA; LoRA was removed on 8 Dec 2026.
 * **State and action:** 8 values, the 7 arm joints and `fr3_finger_joint1` (both fingers move together). The action at frame t is the
   state at frame t+1 (absolute joint positions). The policy outputs a chunk of 50 actions (1.67 s at 30 Hz).
 * **Cameras:** D405 on the wrist, D435 overhead. Both are letterboxed to 512x512 before the policy sees them (section 4).
@@ -140,6 +141,13 @@ do not work with the current preprocessing.
 
 ## 5. Record demonstrations (two-stage)
 
+**Scene (since 8 Dec 2026):** the lab's CAD parts, `assets/parts_v2` in the twin: four pegs (red 25, blue 30, grey 36, orange 20 mm
+diameter, 30-41 mm tall) and a red plate with one 18 mm blind hole per peg. Each seed picks the target peg and the instruction,
+e.g. "put the orange peg in its hole"; the other pegs are distractors. The demonstrator holds the peg by its top 12 mm, inserts it as
+deep as the fin-ray fingertips allow (8-17 mm), releases it, and it settles to the bottom. **Correction episodes** (seeds 500-599) make
+one scripted mistake and recover in the same episode: `missed_grasp`, `high_grasp`, `beside_hole`, `overshoot`. The recorder stores the
+twin's instruction and layout per episode. Hole clearance is 0.5 mm radial in simulation (the CAD fits are 0.1-0.4 mm).
+
 Live camera recording is disabled against the twin (`vla rec` refuses while the twin is up). Recording is split so the physics run
 stays fast and the pictures are exact:
 
@@ -198,38 +206,35 @@ Run 2 used labels on the old 256 data; run 3 (current) uses the plain instructio
 ```bash
 ./start-vla.sh bash -c "python3 core/train/finetune_smolvla.py \
   --base /root/fr3_vla_ws/data/bases/arangol18 --profile Arangol18/franka-lift-bottle-smolvla-base-60k \
-  --steps 25000 --batch-size 16 --save-freq 12500 --lora-rank 64 \
-  --output-dir /root/fr3_vla_ws/data/outputs/MY_RUN \
-  -- --dataset.episodes=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18] \
-     --policy.optimizer_lr=2e-4 --policy.scheduler_warmup_steps=500 \
-     --policy.scheduler_decay_steps=25000 --policy.scheduler_decay_lr=2e-6" > logs/train_MY_RUN.log 2>&1
+  --steps 25000 --batch-size 32 --save-freq 12500 --output-dir /root/fr3_vla_ws/data/outputs/MY_RUN" > logs/train_MY_RUN.log 2>&1
 ```
 
-What the wrapper does: runs `lerobot-train` with the camera mapping of the chosen base, LoRA through LeRobot's PEFT (VLM and vision
-encoder frozen, only the action expert's q/v and the state/action projections adapt; a `--lora-targets` that reaches the VLM is
-refused), fixes the saved `config.json` state shape to 8, and merges the adapter into a standalone
-`checkpoints/N/pretrained_model_merged` for inference.
+What the wrapper does: runs `lerobot-train` with the standard SmolVLA recipe: the action expert (about 100 M parameters) and the
+state/action projections train, the VLM and the vision encoder stay frozen (`train_expert_only`, `freeze_vision_encoder`), AdamW,
+cosine decay with warmup. It maps our cameras to the chosen base's camera names, sets the decay length to the run length, and fixes
+the saved `config.json` state shape to 8. The checkpoint for inference is `checkpoints/N/pretrained_model` (standalone).
+LoRA training and the merge tools were removed on 8 Dec 2026; the LoRA runs 1-3 keep their `pretrained_model_merged` folders.
 
 | option | meaning |
 |---|---|
 | `--root` | dataset folder (default `data/lerobot_dataset`) |
 | `--base`, `--profile` | starting checkpoint and the camera mapping for it (`vla_core.schema.BASES`) |
-| `--steps`, `--batch-size`, `--save-freq` | each saved checkpoint is ~0.9 GB with the merged copy |
-| `--lora-rank`, `--lora-alpha` | alpha defaults to 2 x rank |
+| `--steps`, `--batch-size`, `--save-freq` | ~1 s per step at batch 32 on the A10G; each saved checkpoint is ~1.3 GB |
+| `--lr`, `--warmup` | peak learning rate (1e-4) and warmup steps (1000), the SmolVLA recipe values |
 | `--eval-split F` | hold out a fraction of episodes for an eval loss (use with 20+ episodes) |
-| after `--` | any `lerobot-train` option, e.g. `--dataset.episodes=[...]`, `--policy.*` schedule values |
+| after `--` | any `lerobot-train` option, e.g. `--dataset.episodes=[...]` |
 
-**Schedule rule.** SmolVLA's defaults warm up 1,000 steps and decay over 30,000. For a shorter run set
-`--policy.scheduler_decay_steps` to the run length, or the learning rate never comes down (runs 1 and 2 stopped at 4,000 steps at
-near-peak rate). Speed: ~2.9 steps/s at batch 16 on the A10G with the GPU otherwise idle (25,000 steps = 2 h 22 min).
+**Schedule rule.** The decay always spans the whole run (runs 1 and 2 stopped at 4,000 of SmolVLA's default 30,000 decay steps, at
+near-peak learning rate).
 
-**Unattended chain example:** `sim/tools/run_train512.sh` waits for a render, trains, runs the offline check and the closed-loop
-evaluation. Copy it for new experiments; do not edit a chain script while it runs (bash reads it as it goes).
+**Unattended chain:** `sim/tools/run_v4.sh` records 30 clean + 30 correction episodes, trains, runs the offline check and the
+closed-loop evaluation. Copy it for new experiments; do not edit a chain script while it runs (bash reads it as it goes; replace a
+script with `mv` of a new file instead). A file `logs/HOLD_STAGE2` pauses a batch between physics recording and rendering.
 
 ## 8. Check a checkpoint offline
 
 ```bash
-python3 core/train/check_checkpoint.py data/outputs/MY_RUN/checkpoints/last/pretrained_model_merged --episode 20 --frames 40
+python3 core/train/check_checkpoint.py data/outputs/MY_RUN/checkpoints/last/pretrained_model --episode 20 --frames 40
 ```
 It checks the config dimensions (8/8), predicts chunks on dataset frames and prints the mean chunk error next to a hold-still baseline
 (predicting "stay where you are"). Compare a training episode with a held-out one: if the held-out error is not clearly below its
@@ -439,11 +444,11 @@ Everything below is in `data/` (git-ignored, root-owned).
 
 | path | content |
 |---|---|
-| `lerobot_dataset/` | current dataset `hassan/fr3_peg_in_hole`: 23 episodes, 25,408 frames, 512x512 letterboxed |
-| `states/` | stage-1 recordings (render any camera setup from these) |
-| `labels/`, `rendered.json`, `verify/` | sub-task labels, dataset order, verification reports |
+| `lerobot_dataset/`, `states/`, `verify/`, `rendered.json` | run 4 data, new scene (CAD pegs and plate), in progress on 8 Dec 2026 |
+| `lerobot_dataset_v1_512/`, `states_v1/`, `labels_v1/`, `verify_v1/`, `rendered_v1.json` | run 3 data, old scene (red peg, blue block): 23 episodes, 512x512 |
 | `bases/arangol18/` | starting checkpoint (local copy with the tokenizer fix) |
-| `outputs/lora_v3_512/checkpoints/last/` | current policy: `pretrained_model_merged` (inference), `pretrained_model` (adapter), `training_state` (resume) |
+| `outputs/lora_v3_512/checkpoints/last/pretrained_model_merged` | **lab checkpoint today** (run 3; old scene; joint space, 512 letterbox) |
+| `outputs/run4_expert/` | run 4 (new scene, standard recipe), when trained |
 | `demos/<run>/` | evaluation videos and results |
 | `*_256`, `lerobot_dataset_steps`, `outputs/lora_v1_plain`, `outputs/lora_v2_steps` | old 256 data and runs, incompatible with the current preprocessing |
 
@@ -492,10 +497,12 @@ Inside the container (or from the host with the symlink of section 2). Full tabl
 |---|---|---|---|
 | v1 plain | 19 demos, 256 squashed | LoRA r16, 4k steps, LR never decayed | 0/6, no grasp |
 | v2 steps | same, one-word labels | same | 0/6, touched a peg once |
-| **v3 512** | 19 demos, 512 letterbox | LoRA r64, 25k steps, LR 2e-4 cosine | 0/6; RTC off: no speed trips, seed 3 put the peg between the fingers then opened, seed 20 reached the red peg, others drifted |
+| **v3 512** | 19 demos, 512 letterbox | LoRA r64, 25k steps, LR 2e-4 cosine | 0/6; RTC off: no speed trips, seed 3 put the peg between the fingers then opened, seed 20 reached the red peg, others drifted; Cartesian mode: hovers ~5 cm above the peg |
+| v4 (in progress) | new scene: 30 clean + 30 correction demos, one named peg of four | standard recipe (expert), 25k steps, batch 32 | paused for the lab on 8 Dec 2026 after physics recording; rendering, training and eval resume with `rm logs/HOLD_STAGE2` |
 
 Offline (run 3): training episode error 0.0028 rad vs hold-still 0.0174 (fits well); held-out 0.0139 vs 0.0162 (barely better than
 standing still). Known limits:
+* **Run 3 (the lab checkpoint on 8 Dec) was trained on the OLD parts** (red peg, blue block). In the lab with the CAD pegs and plate expect it to approach but not to solve the task; run 4 is trained on the new parts.
 * **Too few demonstrations for new layouts.** More seeds (50-100) is the next lever; `run_batch.sh` makes them unattended.
 * **No grasp yet.** The policy approaches but does not close at the right moment.
 * **Execution controller:** runs 1-3 were evaluated on the stiff `joint_trajectory_controller`; the compliant Cartesian mode
@@ -520,7 +527,8 @@ standing still). Known limits:
 | `core/vla_core/preview.py` | low-rate 512x512 JPEG previews for the dashboard, off the control path |
 | `core/vla_core/fastimage.py` | fast Image parsing (raw subscriptions) |
 | `core/launch/run_integrated_system.sh` | node + bridge launcher (`--crisp`, `--realsense`, `--test`) |
-| `core/train/finetune_smolvla.py` | LoRA fine-tuning wrapper; `merge_lora.py`, `check_checkpoint.py`, `test_lora_merge.py` |
+| `core/train/finetune_smolvla.py` | fine-tuning wrapper (standard SmolVLA recipe); `check_checkpoint.py` |
+| `core/vla_core/pose_stream.py` | seam-free switching between chunks in the Cartesian bridge (`core/tools/test_pose_stream.py`) |
 | `core/tools/` | benchmarks (`bench_smolvla*.py`, `bench_rtc.py`) and tests (`test_dataset_schema.py`, `test_vla_pipeline.py`) |
 | `sim/nodes/state_recorder_node.py` | stage 1 recorder |
 | `sim/nodes/replay_recorder_node.py` | stage 3 recorder (into the dataset) |

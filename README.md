@@ -23,13 +23,16 @@ Record 6 new demonstrations unattended, train, evaluate:
 ```bash
 setsid nohup sim/tools/run_batch.sh --seeds "25 26 27 28 29 30" > logs/batch_nohup.log 2>&1 < /dev/null &
 ./start-vla.sh bash -c "python3 core/train/finetune_smolvla.py --base /root/fr3_vla_ws/data/bases/arangol18 \
-  --profile Arangol18/franka-lift-bottle-smolvla-base-60k --steps 25000 --lora-rank 64 --output-dir /root/fr3_vla_ws/data/outputs/MY_RUN \
-  -- --policy.optimizer_lr=2e-4 --policy.scheduler_warmup_steps=500 --policy.scheduler_decay_steps=25000"
-sim/tools/eval_closed_loop.sh --model /root/fr3_vla_ws/data/outputs/MY_RUN/checkpoints/last/pretrained_model_merged \
-  --seeds "19 20 21 22" --name MY_RUN --no-rtc
+  --profile Arangol18/franka-lift-bottle-smolvla-base-60k --steps 25000 --batch-size 32 --output-dir /root/fr3_vla_ws/data/outputs/MY_RUN"
+sim/tools/eval_closed_loop.sh --model /root/fr3_vla_ws/data/outputs/MY_RUN/checkpoints/last/pretrained_model \
+  --seeds "40 41 42 43" --name MY_RUN --no-rtc
 ```
 
 ## In the lab
+
+Checkpoint for the lab on 8 Dec 2026: run 3 (`lora_v3_512/.../pretrained_model_merged`, trained on the OLD red peg and blue block;
+expect approaching, not solving). It is not in git (0.9 GB): it ships as `fr3_vla_lab_run3.zip` (checkpoint + SmolVLM2 backbone +
+LAB_SETUP.md); unzip it into `data/` and follow LAB_SETUP.md.
 
 `VLA_NET=lab VLA_MODEL=<checkpoint> ./start-vla.sh`, then `vla rb realsense`: cameras, the dashboard (http://localhost:8080, starts
 PAUSED, the only way to activate the policy), the Cartesian bridge and the policy. VR tele-op recording: `vla rec --commands` with the
@@ -45,7 +48,8 @@ supervisor and `reality/launch/vr_buttons.sh`. USER_GUIDE.md section 10.
 | `vla_lib/` | the `vla` command line |
 | `data/`, `logs/` | git-ignored: datasets, checkpoints, demos, logs |
 
-## Status (7 Dec 2026)
+## Status (8 Dec 2026)
 
 Run 3 (19 demonstrations, 512x512 letterboxed images, LoRA rank 64, 25k steps) reaches the red peg in the twin but does not grasp
-yet; 0 of 6 closed-loop successes. Details and next steps: USER_GUIDE.md sections 16 and 9.
+yet; 0 of 6 closed-loop successes. Run 4 (the lab's CAD pegs and plate, 30 clean + 30 correction demos, standard recipe without LoRA)
+has its physics recordings done and is paused for the lab; it resumes with `rm logs/HOLD_STAGE2`. Details: USER_GUIDE.md section 16.

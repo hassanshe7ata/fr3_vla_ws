@@ -46,6 +46,12 @@ t = TwinClient(); t.reset($seed); print('ready', t.status()['seed'])\"" >> "$LOG
 fi
 
 if [ "$DO2" = 1 ]; then
+  HOLD="$HERE/logs/HOLD_STAGE2"          # a pause between stage 1 and stage 2 for live tests on the twin (removed by hand; expires after 3 h)
+  if [ -e "$HOLD" ]; then
+    say "stage 2 held by $HOLD (live tests); waiting up to 3 h"
+    for _ in $(seq 720); do [ -e "$HOLD" ] || break; sleep 15; done
+    say "stage 2 released"
+  fi
   for f in $(ls "$HERE"/data/states/episode_*.npz 2>/dev/null); do
     name="$(basename "$f" .npz)"
     grep -q "\"$name\"" "$HERE/data/rendered.json" 2>/dev/null && { say "$name: already in the dataset, skipping"; continue; }
