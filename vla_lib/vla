@@ -122,6 +122,8 @@ run_stack() {
     exec docker exec "${tty_flags[@]}" \
       -e "VLA_RTC=${rtc_flag}" \
       -e "VLA_BLEND_STEPS=${blend_steps}" \
+      -e "VLA_MODEL=${VLA_MODEL:-}" \
+      -e "VLA_MAX_IMAGE_AGE=${VLA_MAX_IMAGE_AGE:-0.2}" \
       "$CONTAINER_NAME" \
       bash /root/fr3_vla_ws/core/launch/run_integrated_system.sh "$src" "$bridge_mode"
   fi

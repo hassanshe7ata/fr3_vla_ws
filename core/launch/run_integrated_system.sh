@@ -6,6 +6,13 @@
 #   bash core/launch/run_integrated_system.sh --crisp     # Run Local SmolVLA + CRISP Bridge (connects to live CRISP stack / Isaac Sim / Real FR3)
 #   bash core/launch/run_integrated_system.sh --realsense # Launch physical RealSense D405 + D435 cameras + Local SmolVLA + CRISP Bridge
 #   bash core/launch/run_integrated_system.sh --test      # Run standalone test with simulated D405/D435 & dummy /joint_states
+#
+# Since 2026-12-08:
+#   * VLA_MODEL must name the checkpoint (pretrained_model_merged); there is no silent fallback to the untrained smolvla_base.
+#   * The supervisor (core/nodes/supervisor_node.py, http://localhost:8080) owns /supervisor/mode and starts PAUSED: the policy
+#     commands nothing until you press "Activate VLA" (or publish VLA_ACTIVE). Not started with --test (the tester sets the mode).
+#   * --realsense never falls back to simulated images: no cameras = abort (fake pictures must never drive a real arm).
+#   Example (lab):  VLA_MODEL=/root/fr3_vla_ws/data/outputs/RUN/checkpoints/last/pretrained_model_merged vla rb realsense
 
 set -e
 
@@ -13,6 +20,9 @@ source /opt/ros/jazzy/setup.bash
 export PATH=/opt/vla_venv/bin:$PATH
 
 MODE="${1:---crisp}"
+if [ -z "${VLA_MODEL:-}" ]; then
+    echo "VLA_MODEL is not set: export VLA_MODEL=/root/fr3_vla_ws/data/outputs/<run>/checkpoints/last/pretrained_model_merged"; exit 2
+fi
 BRIDGE_MODE="${2:-cartesian}"
 VLA_BLEND_STEPS="${VLA_BLEND_STEPS:-8}"
 VLA_RTC="${VLA_RTC:-0}"
@@ -68,11 +78,9 @@ elif [ "$MODE" == "--realsense" ]; then
         PIDS+=($!)
         sleep 3
     else
-        echo "  [Notice] Physical RealSense D405/D435 USB cameras not detected in lsusb."
-        echo "  [Fallback] Using simulated D405/D435 streams @30Hz until USB cameras are plugged in."
-        python3 /root/fr3_vla_ws/core/tools/test_vla_pipeline.py &
-        PIDS+=($!)
-        sleep 1
+        echo "  [ABORT] RealSense D405/D435 not detected (lsusb 8086:0b5b / 0b07). Plug them in and start again."
+        echo "          (There is deliberately no fallback to simulated images when a real arm may be connected.)"
+        exit 3
     fi
 else
     echo "=================================================================="
@@ -80,11 +88,17 @@ else
     echo "=================================================================="
 fi
 
-echo "=== Starting rosbridge (ws://localhost:9090) & Live Camera Web Dashboard (http://localhost:8080) ==="
+echo "=== Starting rosbridge (ws://localhost:9090) ==="
 ros2 launch rosbridge_server rosbridge_websocket_launch.xml >/dev/null 2>&1 &
 PIDS+=($!)
-python3 /root/fr3_vla_ws/core/nodes/camera_web_dashboard.py --port 8080 &
-PIDS+=($!)
+if [ "$MODE" == "--test" ]; then
+    python3 /root/fr3_vla_ws/core/nodes/camera_web_dashboard.py --port 8080 &
+    PIDS+=($!)
+else
+    echo "=== Starting the supervisor (http://localhost:8080): mode PAUSED until you activate ==="
+    python3 /root/fr3_vla_ws/core/nodes/supervisor_node.py --port 8080 &
+    PIDS+=($!)
+fi
 
 echo "=== Starting VLA <-> CRISP Bridge Node (--mode $BRIDGE_MODE, --blend-steps $VLA_BLEND_STEPS) ==="
 python3 /root/fr3_vla_ws/core/nodes/vla_bridge_node.py --mode "$BRIDGE_MODE" --blend-steps "$VLA_BLEND_STEPS" &
@@ -92,8 +106,8 @@ PIDS+=($!)
 
 if [ "$VLA_RTC" = "1" ]; then
     echo "=== Starting Local SmolVLA Node (5 Hz GPU Inference + Native LeRobot RTC) ==="
-    python3 /root/fr3_vla_ws/core/nodes/local_vla_node.py --rtc
+    python3 /root/fr3_vla_ws/core/nodes/local_vla_node.py --model-id "$VLA_MODEL" --max-image-age "${VLA_MAX_IMAGE_AGE:-0.2}" --rtc
 else
     echo "=== Starting Local SmolVLA Node (5 Hz GPU Inference) ==="
-    python3 /root/fr3_vla_ws/core/nodes/local_vla_node.py
+    python3 /root/fr3_vla_ws/core/nodes/local_vla_node.py --model-id "$VLA_MODEL" --max-image-age "${VLA_MAX_IMAGE_AGE:-0.2}"
 fi

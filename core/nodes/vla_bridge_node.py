@@ -21,7 +21,8 @@ VLA <-> CRISP (gp_control/ASU-FR3) Integration Bridge & Correction Node:
      - --mode cartesian (compliant, as the demonstrations were recorded): forward kinematics (vla_core.kinematics, the URDF from
        /robot_description, frame fr3_hand_tcp in base = what CRISP regulates) turns every joint step of the chunk into a TCP pose;
        a timer streams the pose for "now" (interpolated, low-pass filtered) to /target_pose at f_exec, and the joints to /target_joint
-       as the controller's weak nullspace reference. The bridge makes cartesian_impedance_controller the active controller at start.
+       as the controller's weak nullspace reference. While streaming, a 1 s watchdog makes cartesian_impedance_controller the active controller.
+       The /target_pose and /target_joint publishers exist only while streaming (the gate trips on two publishers, e.g. next to the VR tele-op).
        No chunk for --hold-timeout s -> it stops publishing (the controller keeps its last target; the gate holds), so a paused policy
        or a twin reset never gets a stale target.
      - Gripper (all modes): sends normalized [0.0] (close) or [1.0] (open) to CRISP's
@@ -113,11 +114,11 @@ class VlaCrispBridgeNode(Node):
                 FollowJointTrajectory,
                 "/safety_gate/follow_joint_trajectory",
             )
-        self.target_joint_pub = self.create_publisher(
-            JointState,
-            "/target_joint",
-            10,
-        )
+        # Cartesian mode creates its /target_pose + /target_joint publishers only while it streams and destroys them when it stops:
+        # the safety gate trips when two nodes publish on /target_pose or /target_joint, so an idle VLA bridge must not hold them while
+        # the VR tele-op (ASU-FR3 ./fr3 vr) publishes /target_pose.
+        self.target_joint_pub = None if mode == "cartesian" else self.create_publisher(JointState, "/target_joint", 10)
+        self.target_pose_pub = None
         self.crisp_grip_pub = self.create_publisher(
             Float64MultiArray,
             "/gripper/gripper_position_controller/commands",
@@ -136,13 +137,12 @@ class VlaCrispBridgeNode(Node):
         self._streaming = False
         if self.mode == "cartesian":
             self.chain = UrdfChain(robot_description(self, timeout=30.0))
-            self.target_pose_pub = self.create_publisher(PoseStamped, "/target_pose", 10)
             self._meas_pose = None
             self.create_subscription(PoseStamped, "/current_pose", self._on_pose, qos_profile_sensor_data)
-            self._ensure_cartesian_controller()
             self.create_timer(1.0 / self.f_exec_hz, self._stream_tick)
-            # Watchdog: a twin reset restarts the stack with joint_trajectory_controller active, so check every second (async) and
-            # switch back (holding the measured pose first) whenever cartesian_impedance_controller is not the active one.
+            # Watchdog, only while streaming (an idle bridge touches nothing): a twin reset restarts the stack with joint_trajectory_controller
+            # active, so check every second (async) and switch back (holding the measured pose first) when cartesian_impedance_controller is
+            # not the active one.
             from controller_manager_msgs.srv import ListControllers, SwitchController
             self._lc_cli = self.create_client(ListControllers, "/controller_manager/list_controllers")
             self._sw_cli = self.create_client(SwitchController, "/controller_manager/switch_controller")
@@ -159,40 +159,11 @@ class VlaCrispBridgeNode(Node):
         p, o = m.pose.position, m.pose.orientation
         self._meas_pose = (np.array([p.x, p.y, p.z]), np.array([o.x, o.y, o.z, o.w]))
 
-    def _ensure_cartesian_controller(self):
-        """Make cartesian_impedance_controller the active motion controller (as the ASU lab scripts do: hold where the arm is, then switch)."""
-        from controller_manager_msgs.srv import ListControllers, SwitchController
-
-        lc = self.create_client(ListControllers, "/controller_manager/list_controllers")
-        if not lc.wait_for_service(timeout_sec=10.0):
-            self.get_logger().warn("controller_manager not reachable; assuming the cartesian controller is active")
-            return
-        fut = lc.call_async(ListControllers.Request())
-        rclpy.spin_until_future_complete(self, fut, timeout_sec=5.0)
-        states = {c.name: c.state for c in fut.result().controller} if fut.result() else {}
-        if states.get("cartesian_impedance_controller") == "active":
-            self.get_logger().info("cartesian_impedance_controller already active")
-            return
-        end = time.time() + 3.0                      # hold: targets = the measured pose and joints, before the switch
-        while (self._meas_pose is None or self._q_now is None) and time.time() < end:
-            rclpy.spin_once(self, timeout_sec=0.05)
-        if self._meas_pose is not None and self._q_now is not None:
-            self._publish_targets(*self._meas_pose, self._q_now)
-        sw = self.create_client(SwitchController, "/controller_manager/switch_controller")
-        sw.wait_for_service(timeout_sec=5.0)
-        req = SwitchController.Request()
-        req.activate_controllers = ["cartesian_impedance_controller"]
-        req.deactivate_controllers = [c for c in ("joint_trajectory_controller", "joint_impedance_controller", "gravity_compensation")
-                                      if states.get(c) == "active"]
-        req.strictness = SwitchController.Request.BEST_EFFORT
-        fut = sw.call_async(req)
-        rclpy.spin_until_future_complete(self, fut, timeout_sec=5.0)
-        ok = bool(fut.result() and fut.result().ok)
-        self.get_logger().info(f"switch to cartesian_impedance_controller: {'ok' if ok else 'FAILED'} (deactivated {req.deactivate_controllers})")
-
     def _controller_watchdog(self):
         from controller_manager_msgs.srv import ListControllers, SwitchController
 
+        if not self._streaming:
+            return
         if self._wd_busy and time.monotonic() - self._wd_since < 5.0:
             return                                    # a call is pending (a call made while the stack restarts may never answer: 5 s timeout)
         if not self._lc_cli.service_is_ready():
@@ -227,7 +198,21 @@ class VlaCrispBridgeNode(Node):
 
         self._lc_cli.call_async(ListControllers.Request()).add_done_callback(on_list)
 
+    def _acquire_publishers(self):
+        if self.target_pose_pub is None:
+            self.target_pose_pub = self.create_publisher(PoseStamped, "/target_pose", 10)
+            self.target_joint_pub = self.create_publisher(JointState, "/target_joint", 10)
+            self.get_logger().info("streaming: /target_pose and /target_joint publishers created")
+
+    def _release_publishers(self):
+        if self.target_pose_pub is not None:
+            self.destroy_publisher(self.target_pose_pub)
+            self.destroy_publisher(self.target_joint_pub)
+            self.target_pose_pub = self.target_joint_pub = None
+            self.get_logger().info("idle: /target_pose and /target_joint publishers released (tele-op may publish)")
+
     def _publish_targets(self, p, q, joints):
+        self._acquire_publishers()
         now_sec, now_nanosec = self._now_stamp()
         m = PoseStamped()
         m.header.stamp.sec, m.header.stamp.nanosec, m.header.frame_id = now_sec, now_nanosec, "base"
@@ -244,6 +229,7 @@ class VlaCrispBridgeNode(Node):
         if self._plan is None or time.monotonic() - self._last_chunk_mono > self.hold_timeout:
             if self._streaming:
                 self.get_logger().info("no chunk for %.1f s: stopped streaming (controller holds its last target)" % self.hold_timeout)
+                self._release_publishers()
             self._streaming, self._out = False, None
             return
         t0, ts, P, Q, J = self._plan

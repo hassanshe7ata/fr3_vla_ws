@@ -1,0 +1,15 @@
+<!-- Lab network (VLA_NET=lab ./start-vla.sh): the same CycloneDDS settings as the real ASU-FR3 stack (build/asu/config/cyclone_config.xml):
+     multicast on the network card named by ROS_NETWORK_INTERFACE. Keep the two files identical. -->
+<CycloneDDS xmlns="https://cdds.io/config">
+  <Domain>
+    <General>
+      <AllowMulticast>true</AllowMulticast>
+      <Interfaces>
+        <NetworkInterface name="${ROS_NETWORK_INTERFACE}" />
+      </Interfaces>
+    </General>
+    <Discovery>
+      <ParticipantIndex>none</ParticipantIndex>
+    </Discovery>
+  </Domain>
+</CycloneDDS>

@@ -32,6 +32,7 @@ from lerobot.policies.smolvla.modeling_smolvla import SmolVLAPolicy
 
 # Shared with every recorder and the dataset writer: core/vla_core (one definition, sim and reality)
 from vla_core.qos import image_qos                           # noqa: E402
+from vla_core.fastimage import parse_image                   # noqa: E402
 from vla_core.preprocess import imgmsg_to_rgb_numpy, resize_rgb   # noqa: E402,F401
 from vla_core.schema import IMAGE_SIZE                     # noqa: E402
 from vla_core.schema import JOINT_NAMES as FR3_JOINT_NAMES  # noqa: E402,F401
@@ -44,8 +45,9 @@ class ObservationLatch(Node):
     language instruction, and supervisor mode under a thread lock.
     """
 
-    def __init__(self, max_image_age_sec: float = 0.2):
-        super().__init__("observation_latch")
+    def __init__(self, max_image_age_sec: float = 0.2, require_active: bool = True, node_name: str = "observation_latch"):
+        super().__init__(node_name)
+        self.require_active = require_active        # False for recorders: they record in any mode (tele-op included)
         self.max_image_age_sec = max_image_age_sec
         self._lock = threading.Lock()
 
@@ -54,7 +56,9 @@ class ObservationLatch(Node):
         self.latest_d435: np.ndarray | None = None
         self.latest_q: np.ndarray | None = None
         self.latest_instruction: str = "pick up the object"
-        self.latest_mode: str = "VLA_ACTIVE"
+        # Starts PAUSED: the policy commands nothing until a supervisor (core/nodes/supervisor_node.py, the eval driver, or
+        # `ros2 topic pub /supervisor/mode ...`) says VLA_ACTIVE. Before 2026-12-08 it started active.
+        self.latest_mode: str = "PAUSED"
 
         # Reception timestamps (monotonic) and message header stamps (sec, nanosec)
         self.recv_time_d405: float | None = None
@@ -69,33 +73,14 @@ class ObservationLatch(Node):
         from collections import deque
         self._q_hist = deque(maxlen=4000)        # (t wall seconds, q)
         self.q_match_info = ""
+        self.n_images = [0, 0]                   # wrist, overhead pictures received (diagnostics)
 
         # Subscribers from RealSense / Isaac Sim (Cameras, Instruction, Supervisor Mode)
         # Note: RealSense D435 publishes color/image_raw while D405 publishes color/image_rect_raw
-        self.create_subscription(
-            Image,
-            "/camera/d405/color/image_raw",
-            self._on_d405,
-            image_qos(),
-        )
-        self.create_subscription(
-            Image,
-            "/camera/d405/color/image_rect_raw",
-            self._on_d405,
-            image_qos(),
-        )
-        self.create_subscription(
-            Image,
-            "/camera/d435/color/image_raw",
-            self._on_d435,
-            image_qos(),
-        )
-        self.create_subscription(
-            Image,
-            "/camera/d435/color/image_rect_raw",
-            self._on_d435,
-            image_qos(),
-        )
+        self.create_subscription(Image, "/camera/d405/color/image_raw", self._on_d405, image_qos(), raw=True)   # raw: vla_core.fastimage
+        self.create_subscription(Image, "/camera/d405/color/image_rect_raw", self._on_d405, image_qos(), raw=True)   # raw: vla_core.fastimage
+        self.create_subscription(Image, "/camera/d435/color/image_raw", self._on_d435, image_qos(), raw=True)   # raw: vla_core.fastimage
+        self.create_subscription(Image, "/camera/d435/color/image_rect_raw", self._on_d435, image_qos(), raw=True)   # raw: vla_core.fastimage
         self.create_subscription(
             String,
             "/vla/instruction",
@@ -137,19 +122,30 @@ class ObservationLatch(Node):
             return int(now_ns // 1_000_000_000), int(now_ns % 1_000_000_000)
         return sec, nanosec
 
-    def _on_d405(self, msg: Image):
-        rgb = imgmsg_to_rgb_numpy(msg)
-        stamp = self._extract_stamp(msg)
+    def _stamp_of(self, f):
+        sec, nanosec = f.stamp
+        if sec < 1_000_000_000:                          # zero or simulation time: wall-clock reception time instead
+            now_ns = time.time_ns()
+            return int(now_ns // 1_000_000_000), int(now_ns % 1_000_000_000)
+        return sec, nanosec
+
+    def _on_d405(self, raw: bytes):
+        # Images arrive serialized (raw=True) and are parsed with NumPy (vla_core.fastimage): rclpy's own conversion of a 1 MB Image
+        # limited the node to ~9-24 pictures/s (8 Dec 2026). Same pixels as imgmsg_to_rgb_numpy (core/tools/test_fastimage.py).
+        f = parse_image(raw)
+        rgb, stamp = f.rgb, self._stamp_of(f)
         now = time.monotonic()
+        self.n_images[0] += 1
         with self._lock:
             self.latest_d405 = rgb
             self.header_stamp_d405 = stamp
             self.recv_time_d405 = now
 
-    def _on_d435(self, msg: Image):
-        rgb = imgmsg_to_rgb_numpy(msg)
-        stamp = self._extract_stamp(msg)
+    def _on_d435(self, raw: bytes):
+        f = parse_image(raw)
+        rgb, stamp = f.rgb, self._stamp_of(f)
         now = time.monotonic()
+        self.n_images[1] += 1
         with self._lock:
             self.latest_d435 = rgb
             self.header_stamp_d435 = stamp
@@ -214,7 +210,7 @@ class ObservationLatch(Node):
         """
         now = time.monotonic()
         with self._lock:
-            if self.latest_mode not in ("VLA_ACTIVE", "ACTIVE", "RUN"):
+            if self.require_active and self.latest_mode not in ("VLA_ACTIVE", "ACTIVE", "RUN"):
                 return False, f"Supervisor mode is '{self.latest_mode}' (waiting for VLA_ACTIVE)", None
             if self.latest_d405 is None:
                 return False, "Missing wrist camera (/camera/d405/color/image_raw)", None
@@ -242,8 +238,10 @@ class ObservationLatch(Node):
             obs_age = stamp_age if 0.0 <= stamp_age < 5.0 else max(age_d405, age_d435)
 
             snapshot = {
-                "d405_rgb": self.latest_d405.copy(),
-                "d435_rgb": self.latest_d435.copy(),
+                # no copies: every message gets a fresh array (fastimage) that nothing modifies; copying 2 MB under the lock blocked the
+                # image callbacks
+                "d405_rgb": self.latest_d405,
+                "d435_rgb": self.latest_d435,
                 "q_state": q_obs,
                 "task": self.latest_instruction,
                 "obs_stamp": obs_stamp,
@@ -461,7 +459,8 @@ class VlaExecutor(Node):
 
 def main():
     parser = argparse.ArgumentParser(description="FR3 Local SmolVLA Node")
-    parser.add_argument("--model-id", type=str, default="lerobot/smolvla_base")
+    parser.add_argument("--model-id", type=str, default=os.environ.get("VLA_MODEL"),
+                        help="checkpoint dir (pretrained_model_merged) or hub id; default $VLA_MODEL. Required: no silent fallback to an untrained base")
     parser.add_argument("--rate-hz", type=float, default=5.0)
     parser.add_argument("--compile", dest="compile_mode", default=os.environ.get("VLA_COMPILE", "off"),
                         help="torch.compile mode (e.g. reduce-overhead = CUDA graphs, 5.7x faster) or off; default from env VLA_COMPILE")
@@ -472,6 +471,8 @@ def main():
     parser.add_argument("--rtc-exec-horizon", type=int, default=10, help="RTC execution_horizon steps (default: 10)")
     parser.add_argument("--f-exec-hz", type=float, default=30.0, help="Robot execution frequency in Hz for RTC delay estimate")
     args, ros_args = parser.parse_known_args()
+    if not args.model_id:
+        parser.error("no model: pass --model-id PATH or set VLA_MODEL (e.g. /root/fr3_vla_ws/data/outputs/RUN/checkpoints/last/pretrained_model_merged)")
 
     rclpy.init(args=ros_args)
     latch_node = ObservationLatch(max_image_age_sec=args.max_image_age)
