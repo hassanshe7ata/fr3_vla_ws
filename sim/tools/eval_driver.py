@@ -122,6 +122,7 @@ def main():
     node.create_subscription(PoseStamped, "/current_pose", lambda m: st.__setitem__("hand", np.array([m.pose.position.x, m.pose.position.y, m.pose.position.z])), be)
     node.create_subscription(TFMessage, "/tf", on_tf, 100)
     node.create_subscription(Float32MultiArray, "/vla/metrics", lambda m: st.__setitem__("metrics", st["metrics"] + 1), 10)
+    node.create_subscription(String, "/vla/input_status", lambda m: st.__setitem__("node_ready", '"source": "policy"' in m.data), 10)
     node.create_subscription(Float32MultiArray, "/vla/action_chunk", lambda m: st.__setitem__("chunks", st["chunks"] + 1), 10)
     instr = node.create_publisher(String, "/vla/instruction", 10)
     mode_pub = node.create_publisher(String, "/supervisor/mode", 10)           # the policy node only infers while this is VLA_ACTIVE
@@ -147,11 +148,13 @@ def main():
 
     print(f"EVAL waiting for the policy node (up to {a.node_wait:.0f} s)", flush=True)
     end = time.time() + a.node_wait
-    while st["metrics"] < 1 and time.time() < end:
+    # the node starts PAUSED (it infers only in VLA_ACTIVE, which this driver sets per seed): wait for its /vla/input_status, which it
+    # publishes once the model is loaded and warmed up (source "policy"); a chunk is not a usable signal before activation
+    while not st.get("node_ready") and st["metrics"] < 1 and time.time() < end:
         instr.publish(String(data=a.task or DEFAULT_TASK))
         spin(1.0)
-    if st["metrics"] < 1:
-        print("EVAL_FAILED the policy node never produced a chunk", flush=True)
+    if not st.get("node_ready") and st["metrics"] < 1:
+        print("EVAL_FAILED the policy node never reported ready (/vla/input_status)", flush=True)
         return 1
     set_mode("PAUSED")                                           # no commands while the twin resets: a command into a tripped / starting arm trips it again
     results = []

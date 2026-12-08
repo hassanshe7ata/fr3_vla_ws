@@ -38,7 +38,7 @@ ok=0; for _ in $(seq 60); do grep -q "LIVE_CAMERAS [0-9]" "$TWIN_DIR/output/live
 [ "$ok" = 1 ] || { say "ABORT: live cameras did not start"; exit 1; }
 say "twin and cameras up; starting the policy stack and the driver"
 cd "$HERE" && VLA_NAME=${VLA_NAME:-fr3_vla_eval} ./start-vla.sh bash -c "source /opt/ros/jazzy/setup.bash
-python3 core/nodes/vla_bridge_node.py --mode $BMODE --speed-limit-frac $SPEED > /root/fr3_vla_ws/logs/eval_${NAME}_bridge.log 2>&1 &
+python3 core/nodes/vla_bridge_node.py --mode $BMODE --speed-limit-frac $SPEED ${BRIDGE_EXTRA:-} > /root/fr3_vla_ws/logs/eval_${NAME}_bridge.log 2>&1 &
 python3 core/nodes/local_vla_node.py --model-id $MODEL $COMPILE $RTC --num-steps $NSTEPS --max-image-age $AGE > /root/fr3_vla_ws/logs/eval_${NAME}_node.log 2>&1 &
 python3 sim/tools/eval_driver.py --seeds '$SEEDS' --seconds $SECS $STEPS --out /root/fr3_vla_ws/data/demos/$NAME --bridge-log /root/fr3_vla_ws/logs/eval_${NAME}_bridge.log; rc=\$?
 pkill -f vla_bridge_node; pkill -f local_vla_node; exit \$rc" 2>&1 | grep -E "^EVAL" | tee -a "$EL"

@@ -507,6 +507,10 @@ def main():
     parser.add_argument("--rtc-exec-horizon", type=int, default=10, help="RTC execution_horizon steps (default: 10)")
     parser.add_argument("--f-exec-hz", type=float, default=30.0, help="Robot execution frequency in Hz for RTC delay estimate")
     args, ros_args = parser.parse_known_args()
+    # The observation latch thread runs Python ~1000x/s (1 kHz joint states). With Python's default 5 ms GIL switch interval, every time
+    # the inference thread releases the GIL (any torch call) it may wait up to 5 ms to get it back, and preprocessing (many small steps)
+    # took ~190 ms live instead of ~30 ms (8 Dec 2026). A 0.5 ms interval hands the GIL back 10x sooner. VLA_GIL_SWITCH_S overrides.
+    _sys.setswitchinterval(float(os.environ.get("VLA_GIL_SWITCH_S", "0.0005")))
     if not args.model_id:
         parser.error("no model: pass --model-id PATH or set VLA_MODEL (e.g. /root/fr3_vla_ws/data/outputs/RUN/checkpoints/last/pretrained_model_merged)")
 
