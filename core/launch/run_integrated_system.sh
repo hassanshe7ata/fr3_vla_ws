@@ -77,6 +77,15 @@ elif [ "$MODE" == "--realsense" ]; then
             rgb_camera.color_profile:=640x480x30 &
         PIDS+=($!)
         sleep 3
+        echo "=== Checking camera resolutions against training (wrist 848x480, overhead 640x480) ==="
+        if ! python3 /root/fr3_vla_ws/core/tools/check_cameras.py --timeout 15; then
+            if [ "${VLA_CAM_CHECK:-on}" = "off" ]; then
+                echo "  [WARN] camera check failed; continuing because VLA_CAM_CHECK=off"
+            else
+                echo "  [ABORT] cameras do not match training (fix above, or VLA_CAM_CHECK=off to start anyway)."
+                exit 4
+            fi
+        fi
     else
         echo "  [ABORT] RealSense D405/D435 not detected (lsusb 8086:0b5b / 0b07). Plug them in and start again."
         echo "          (There is deliberately no fallback to simulated images when a real arm may be connected.)"

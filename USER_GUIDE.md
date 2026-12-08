@@ -371,7 +371,11 @@ vla rb realsense          # cameras + supervisor + bridge (cartesian) + policy; 
 # open http://localhost:8080, check cameras / gate / "ready to activate", set the task, press Activate VLA; PAUSE (space) any time
 ```
 `vla rb` refuses to start without `VLA_MODEL` (no silent fallback to the untrained `smolvla_base`) and aborts when the RealSense
-cameras are not plugged in (no simulated pictures next to a real arm). Start with `VLA_SPEED_LIMIT_FRAC=0.6` (the default), a person at
+cameras are not plugged in (no simulated pictures next to a real arm). It also aborts (exit 4) when a camera's aspect ratio differs
+from training (wrist D405 848x480, overhead D435 640x480: the letterbox bands would differ), printing the launch parameter to fix;
+`launch_realsense_cameras.sh` (used for recording) does the same, so lab datasets match sim datasets. Check alone:
+`python3 core/tools/check_cameras.py`; override with `VLA_CAM_CHECK=off`, or `VLA_WRIST_RES=WxH` / `VLA_OVERHEAD_RES=WxH` after
+re-rendering with other cameras. Start with `VLA_SPEED_LIMIT_FRAC=0.6` (the default), a person at
 the emergency stop, and activate only after the chunks look sane on the page.
 
 ### 10.4 Recording demonstrations with the VR tele-op
@@ -480,6 +484,7 @@ Inside the container (or from the host with the symlink of section 2). Full tabl
 | `VLA waiting: Stale D435 overhead image` | live cameras ~6.7 Hz, pictures ~130 ms old: use `--max-image-age 0.35`; check `./run.sh cameras` is running |
 | no images arrive in the container | images need reliable QoS over loopback: `VLA_IMAGE_QOS=reliable` (set by `start-vla.sh`) |
 | `past_key_values.crop` error | transformers too new: the `.pylib` overlay is missing (section 2) |
+| `[CAMERA FAIL] D405 wrist: 640x480 ... trained on 848x480` | the D405 runs at another aspect ratio than training: add `rgb_camera.color_profile:=848x480x30` (some librealsense versions: `depth_module.color_profile`) to its `rs_launch.py` line in `reality/launch/launch_realsense_cameras.sh` and `core/launch/run_integrated_system.sh` |
 | first node start takes minutes | torch.compile builds CUDA graphs once per image shape; later starts use `.cache/` |
 | `Conflict. The container name "/fr3_vla" is already in use` | another container is running: `docker exec` into it, or start with `VLA_NAME=other` |
 | all chunks refused, gate TRIPPED | a trip blocks everything except homing: reset the twin (`TwinClient().reset(seed)`) or call `/safety_gate/reset` at rest |

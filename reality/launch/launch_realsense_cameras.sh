@@ -98,11 +98,23 @@ for cam in ("D405", "D435"):
 rclpy.shutdown()
 sys.exit(0 if len(got) == 2 else 1)
 '
-    exit 0
+    python3 /root/fr3_vla_ws/core/tools/check_cameras.py --timeout 10
+    exit $?
 fi
 
-echo "=== 4. Starting rosbridge_websocket (ws://localhost:9090) & Live Web Dashboard (http://localhost:8080) ==="
 sleep 3
+echo "=== 4a. Checking camera resolutions against training (wrist 848x480, overhead 640x480) ==="
+if ! python3 /root/fr3_vla_ws/core/tools/check_cameras.py --timeout 15; then
+    if [ "${VLA_CAM_CHECK:-on}" = "off" ]; then
+        echo "  [WARN] camera check failed; continuing because VLA_CAM_CHECK=off"
+    else
+        echo "  [ABORT] cameras do not match training: recordings would not match the training data"
+        echo "          (fix above, or VLA_CAM_CHECK=off to start anyway)."
+        exit 4
+    fi
+fi
+
+echo "=== 4b. Starting rosbridge_websocket (ws://localhost:9090) & Live Web Dashboard (http://localhost:8080) ==="
 ros2 launch rosbridge_server rosbridge_websocket_launch.xml >/dev/null 2>&1 &
 python3 /root/fr3_vla_ws/core/nodes/camera_web_dashboard.py --port 8080 &
 
